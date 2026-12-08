@@ -16,6 +16,8 @@ import * as repostLib from "../src/lib/repost.ts";
 import * as proofPhotosLib from "../src/lib/proof-photos.ts";
 import * as serviceCatalogLib from "../src/lib/service-catalog.ts";
 import * as serviceSelectionLib from "../src/lib/service-selection.ts";
+import * as disputeLib from "../src/lib/disputes.ts";
+import * as serviceSyncLib from "../src/lib/service-sync.ts";
 import * as startFlowLib from "../src/lib/start-flow.ts";
 import * as swipeLib from "../src/lib/swipe.ts";
 import { safeNext } from "../src/lib/journey.ts";
@@ -120,6 +122,7 @@ async function component(path, name, overrides = {}) {
     "@/components/SettleDisputeButton": { default: "settle-dispute-button" },
     "@/components/DisputePanel": { default: "dispute-panel" },
     "@/lib/disputes": disputeLib,
+    "@/lib/service-sync": serviceSyncLib,
     "@/components/DeleteAccount": { default: "delete-account" },
     "@/components/HowItWorks": { default: "how-it-works" },
     "@/components/Icon": { default: "icon" },
@@ -6930,7 +6933,6 @@ test("DEF-011: SavedServices lists exactly the saved OFFER and NEED selections, 
 // ===========================================================================
 // ESG-FS-DISP-002: dispute settlement, escalation and closure
 // ===========================================================================
-const disputeLib = await loadLib("src/lib/disputes.ts", {});
 const disputedGig = { id: "g1", status: "disputed", poster_id: "poster", selected_provider_id: "helper", title: "Move sofa" };
 
 test("DISP AT-01/02/03: the settle action shows for both participants of a disputed gig only, and states stop duplicate requests", () => {
@@ -7060,4 +7062,40 @@ test("DEF-013: Saved Services is grouped by category in collapsed drill-downs, w
   assert.ok(textOf(groups[0]).includes(first.services[0].subservices[1].name), "each category lists its own saved entries");
   assert.ok(!textOf(groups[0]).includes(second.services[0].subservices[0].name), "and no other category's");
   assert.equal(nodes(tree, (node) => ["button", "input", "textarea", "select", "form"].includes(node.type)).length, 0, "read-only: nothing to add, edit or remove here");
+});
+
+// ===========================================================================
+// ESG-FS-SVC-002 / DEF-014 / DEF-015: catalog migration framework (structure; behaviour is checked by
+// supabase/tests/service_sync_verification.sql on a real database)
+// ===========================================================================
+test("DEF-014: the sync never guesses, never deletes legacy data, runs once per value, and is repeat-safe", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000044_catalog_migration_framework.sql", import.meta.url), "utf8");
+  const body = sql.match(/create function esg_private\.sync_service_selections[\s\S]+?\n\$\$;/)[0];
+  assert.match(body, /g\.approved/, "only APPROVED mappings are applied");
+  assert.match(body, /No approved mapping for this value/, "unmapped values are flagged, not assigned");
+  assert.match(body, /continue when exists \(select 1 from public\.service_legacy_migrated/, "each legacy value migrates once, so later edits are not overwritten");
+  assert.match(body, /on conflict do nothing/, "inserts are repeat-safe");
+  assert.match(body, /t\.regulated/, "regulated services are flagged, never activated");
+  assert.match(body, /service_selection_archive/, "retired selections are archived before removal");
+  assert.doesNotMatch(body, /update public\.profiles|delete from public\.profiles/, "legacy profile values are left untouched");
+  assert.doesNotMatch(body, /insert into public\.user_service_selections[^;]*select[^;]*from public\.subservices\s*;/, "never bulk-enrols new services");
+  assert.match(body, /pg_advisory_xact_lock/, "one sync per member at a time");
+  assert.doesNotMatch(sql, /insert into public\.service_legacy_mappings|insert into public\.service_id_remaps/, "no mapping data until product approves it");
+});
+
+test("DEF-014: only the member (their own) or the service role can run a sync; review items are admin-only", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000044_catalog_migration_framework.sql", import.meta.url), "utf8");
+  assert.match(sql, /sync_my_service_selections\(\) returns jsonb[\s\S]+?esg_private\.sync_service_selections\(auth\.uid\(\)\)/);
+  assert.match(sql, /grant execute on function public\.sync_all_service_selections\(integer\) to service_role;/);
+  assert.match(sql, /admin_resolve_service_exception[\s\S]+?is_esg_admin\(\)/);
+  assert.match(sql, /revoke all on public\.service_catalog_meta[\s\S]+?from public, anon, authenticated;/, "no direct client access to the mapping and exception tables");
+  assert.match(sql, /sv\.enabled and c\.enabled and \(s\.is_custom or u\.enabled\)/, "retired entries are hidden from the public profile");
+});
+
+test("DEF-014: opening Services or Saved Services brings the account up to date first, and a failed sync never blocks the screen", async () => {
+  for (const file of ["src/app/services/page.tsx", "src/components/SavedServices.tsx"]) {
+    assert.match(await readFile(new URL(`../${file}`, import.meta.url), "utf8"), /syncMyServiceSelections\(supabase\)/, file);
+  }
+  await serviceSyncLib.syncMyServiceSelections({ rpc: () => { throw new Error("offline"); } });
+  await serviceSyncLib.syncMyServiceSelections({});
 });

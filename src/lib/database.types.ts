@@ -238,6 +238,9 @@ export interface Database {
       gig_proof_photos: { Row: GigProofPhoto; Insert: Partial<GigProofPhoto>; Update: Partial<GigProofPhoto> };
     };
     Functions: {
+      sync_my_service_selections: { Args: Record<string, never>; Returns: Record<string, number> };
+      admin_service_exceptions: { Args: Record<string, never>; Returns: { id: number; username: string | null; selection_type: string; source_ref: string; reason: string; detail: string | null; created_at: string }[] };
+      admin_resolve_service_exception: { Args: { p_id: number; p_status: string; p_note: string }; Returns: void };
       request_dispute_settlement: { Args: { p_gig_id: string }; Returns: void };
       agree_dispute_settlement: { Args: { p_gig_id: string }; Returns: void };
       report_dispute: { Args: { p_gig_id: string; p_reason: string }; Returns: void };
