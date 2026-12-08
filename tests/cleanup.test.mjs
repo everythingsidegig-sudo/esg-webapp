@@ -6363,7 +6363,7 @@ async function drillTo(sel, categoryName, serviceName) {
   return sel.render();
 }
 
-test("Services screen: two equal-width tabs stay visible, the full catalog of 23 categories shows under each, and nothing is selected yet", async () => {
+test("Services screen: two equal-width tabs stay visible, the full catalog of 20 categories shows under each, and nothing is selected yet", async () => {
   const sel = await openSelector();
   let tree = sel.render();
   const [offer, need] = tabs(tree);
@@ -6372,11 +6372,11 @@ test("Services screen: two equal-width tabs stay visible, the full catalog of 23
   assert.equal(offer.props["aria-selected"], true, "Make Money is the default tab");
   for (const side of [offer, need]) assert.match(side.props.className, /flex-1/, "equal width");
   const categories = () => nodes(sel.render(), (node) => node.props["aria-label"] === "Categories")[0];
-  assert.equal(nodes(categories(), (node) => node.type === "li").length, 23);
+  assert.equal(nodes(categories(), (node) => node.type === "li").length, 20);
   need.props.onClick();
   tree = sel.render();
   assert.equal(tabs(tree)[1].props["aria-selected"], true);
-  assert.equal(nodes(categories(), (node) => node.type === "li").length, 23, "the same catalog under the other list");
+  assert.equal(nodes(categories(), (node) => node.type === "li").length, 20, "the same catalog under the other list");
   assert.match(textOf(tabs(tree)[0]), /0 selected/);
 });
 
@@ -6792,8 +6792,8 @@ test("Services screen: every category tile shows its flat icon, not the icon's n
   const tree = sel.render();
   const list = nodes(tree, (node) => node.props["aria-label"] === "Categories")[0];
   const icons = nodes(list, (node) => node.type === "icon");
-  assert.equal(icons.length, 23, "one icon per category");
-  assert.deepEqual(icons.map((node) => node.props.name), Array.from({ length: 23 }, (_, i) => `cat${String(i + 1).padStart(2, "0")}`));
+  assert.equal(icons.length, 20, "one icon per active category");
+  assert.deepEqual(icons.map((node) => node.props.name), Array.from({ length: 23 }, (_, i) => `cat${String(i + 1).padStart(2, "0")}`).filter((name) => !["cat10", "cat22", "cat23"].includes(name)));
   assert.doesNotMatch(textOf(list), /cat\d\d/, "no icon name leaks into the visible text");
 });
 

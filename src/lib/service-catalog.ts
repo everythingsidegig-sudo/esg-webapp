@@ -1,4 +1,8 @@
-// The ESG service catalog: 23 approved categories -> services -> subservices (spec "ESG Registration —
+// ESG-DEF-015: three categories are RETIRED (RETIRED_CATEGORY_IDS): they keep their ids and rows, but are switched
+// off (migration 0045 sets enabled = false), so CATALOG below holds the 20 active categories. FULL_CATALOG still has all 23,
+// because the shipped database seed (0041) was generated from them.
+//
+// The ESG service catalog: 23 categories -> services -> subservices (spec "ESG Registration —
 // Services Selection" v2.0, section 11). The 23 category names come from the spec. THE SERVICES AND
 // SUBSERVICES BELOW ARE A DRAFT: the spec points at a separately approved "ESG Registration Service
 // Selection — 23 Categories" master catalog that was not available, so this was written to be reviewed and
@@ -198,7 +202,7 @@ const RAW: RawCategory[] = [
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-export const CATALOG: CatalogCategory[] = RAW.map(([name, services], ci) => {
+export const FULL_CATALOG: CatalogCategory[] = RAW.map(([name, services], ci) => {
   const categoryId = `c${pad(ci + 1)}`;
   return {
     id: categoryId,
@@ -214,6 +218,13 @@ export const CATALOG: CatalogCategory[] = RAW.map(([name, services], ci) => {
     }),
   };
 });
+
+// Retired by ESG-DEF-015: Senior & Adult Assistance, Agricultural / Rural & Recreational, Cooking / Baking & Food.
+// Ids are positional and never reused, so they stay here as a record even though nothing can select them.
+export const RETIRED_CATEGORY_IDS: readonly string[] = ["c10", "c22", "c23"];
+
+// What members can select, search and be matched on: the active categories only.
+export const CATALOG: CatalogCategory[] = FULL_CATALOG.filter((category) => !RETIRED_CATEGORY_IDS.includes(category.id));
 
 // Lookups by id, built once.
 export const CATEGORY_BY_ID = new Map(CATALOG.map((category) => [category.id, category]));

@@ -2,7 +2,7 @@
 // Run:  node scripts/gen-catalog-seed.mjs
 // The catalog file is the single source of truth; a test fails if the generated seed and the catalog differ.
 import { writeFile } from "node:fs/promises";
-import { CATALOG } from "../src/lib/service-catalog.ts";
+import { FULL_CATALOG as CATALOG } from "../src/lib/service-catalog.ts";
 
 const q = (value) => `'${String(value).replaceAll("'", "''")}'`;
 const lines = [];

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { CATALOG, CATEGORY_BY_ID, SERVICE_BY_ID, SUBSERVICE_BY_ID } from "../src/lib/service-catalog.ts";
+import { CATALOG, FULL_CATALOG, RETIRED_CATEGORY_IDS, CATEGORY_BY_ID, SERVICE_BY_ID, SUBSERVICE_BY_ID } from "../src/lib/service-catalog.ts";
 import {
   emptySelection, toggleSubservice, allState, setAll, setCustomChecked, setCustomText, customError, selectionProblems, isEmptySelection,
   countForService, countForCategory, totalSelected, toPayload, fromRows, sameSelection, summarize, searchCatalog, pathLabel,
@@ -11,15 +11,28 @@ const service = (id) => SERVICE_BY_ID.get(id).service;
 const ids = (list) => list.map((item) => item.id);
 
 // ---- the catalog ----
-test("catalog: the 23 approved categories, in the spec's order, with unique stable ids and a parent for every entry", () => {
-  assert.equal(CATALOG.length, 23);
+test("DEF-015: three categories are retired, leaving 20 active ones; retired ids are kept and never selectable", () => {
+  assert.equal(FULL_CATALOG.length, 23, "all 23 stay on record, so ids are never reused");
+  assert.deepEqual(RETIRED_CATEGORY_IDS, ["c10", "c22", "c23"]);
+  assert.deepEqual(FULL_CATALOG.filter((c) => RETIRED_CATEGORY_IDS.includes(c.id)).map((c) => c.name),
+    ["Senior & Adult Assistance", "Agricultural, Rural & Recreational Services", "Cooking, Baking & Food Services"]);
+  assert.equal(CATALOG.length, 20, "exactly 20 active categories");
+  for (const id of RETIRED_CATEGORY_IDS) {
+    assert.equal(CATALOG.some((c) => c.id === id), false);
+    assert.equal(CATEGORY_BY_ID.has(id), false, "a retired category cannot be looked up for selection");
+  }
+  assert.equal(searchCatalog("Senior").some((hit) => hit.path[0].startsWith("Senior")), false, "search does not offer retired services");
+});
+
+test("catalog: the active categories, in the spec's order, with unique stable ids and a parent for every entry", () => {
+  assert.equal(CATALOG.length, 20);
   assert.deepEqual(CATALOG.map((c) => c.name), [
     "Home Cleaning & Housekeeping", "Furniture Assembly & Installation", "Handyman & Minor Repairs", "Moving, Lifting & Hauling", "Errands, Shopping & Local Delivery",
-    "Lawn, Garden & Landscaping", "Snow, Ice & Seasonal Outdoor", "Pet Care & Animal Services", "Childcare & Family Assistance", "Senior & Adult Assistance",
+    "Lawn, Garden & Landscaping", "Snow, Ice & Seasonal Outdoor", "Pet Care & Animal Services", "Childcare & Family Assistance",
     "Personal Assistance & Home Organization", "Technology & Electronics", "Tutoring, Teaching & Coaching", "Events, Parties & Entertainment", "Automotive & Bicycle Services",
     "Plumbing, Electrical & HVAC", "Construction, Renovation & Skilled Trades", "Beauty, Wellness & Fitness", "Business, Office & Administrative", "Photography, Video & Creative Arts",
-    "Travel, Vacation & Property Management", "Agricultural, Rural & Recreational Services", "Cooking, Baking & Food Services",
-  ], "the spec's section 11 list, verbatim and in order");
+    "Travel, Vacation & Property Management",
+  ], "the spec's section 11 list in order, without the three retired categories");
   const all = [...CATALOG.map((c) => c.id), ...CATALOG.flatMap((c) => c.services.map((s) => s.id)), ...CATALOG.flatMap((c) => c.services.flatMap((s) => s.subservices.map((u) => u.id)))];
   assert.equal(new Set(all).size, all.length, "ids are unique");
   for (const category of CATALOG) {
@@ -50,7 +63,7 @@ test("catalog: includes the spec's own mockup entries exactly, and keeps out spe
 
 test("catalog: services that normally need a licence are flagged for verification", () => {
   const flagged = CATALOG.flatMap((c) => c.services).filter((s) => s.regulated).map((s) => s.name).sort();
-  assert.deepEqual(flagged, ["Basic Nail & Beauty", "Event Catering", "HVAC Installation & Repair", "Licensed Electrical Work", "Licensed Plumbing Work", "Pesticide & Chemical Application", "Structural & Roofing Work"]);
+  assert.deepEqual(flagged, ["Basic Nail & Beauty", "HVAC Installation & Repair", "Licensed Electrical Work", "Licensed Plumbing Work", "Structural & Roofing Work"]);
 });
 
 test("catalog: the generated database seed matches the catalog exactly", async () => {
@@ -60,9 +73,9 @@ test("catalog: the generated database seed matches the catalog exactly", async (
     const block = sql.match(new RegExp(`insert into public\\.${table} \\([^)]*\\) values\\n([\\s\\S]+?)\\non conflict`))[1];
     return block.split("\n").map((line) => [...line.matchAll(/'((?:[^']|'')*)'|\b(\d+)\b|\b(true|false)\b/g)].map((m) => (m[1] !== undefined ? unq(m[1]) : m[2] ?? m[3])));
   };
-  assert.deepEqual(rows("service_categories"), CATALOG.map((c, i) => [c.id, c.name, String(i + 1)]));
-  assert.deepEqual(rows("services"), CATALOG.flatMap((c) => c.services.map((s, i) => [s.id, c.id, s.name, String(i + 1), String(s.regulated)])));
-  assert.deepEqual(rows("subservices"), CATALOG.flatMap((c) => c.services.flatMap((s) => s.subservices.map((u, i) => [u.id, s.id, u.name, String(i + 1)]))));
+  assert.deepEqual(rows("service_categories"), FULL_CATALOG.map((c, i) => [c.id, c.name, String(i + 1)]));
+  assert.deepEqual(rows("services"), FULL_CATALOG.flatMap((c) => c.services.map((s, i) => [s.id, c.id, s.name, String(i + 1), String(s.regulated)])));
+  assert.deepEqual(rows("subservices"), FULL_CATALOG.flatMap((c) => c.services.flatMap((s) => s.subservices.map((u, i) => [u.id, s.id, u.name, String(i + 1)]))));
 });
 
 // ---- selection rules (spec section 4) ----
@@ -196,7 +209,7 @@ test("search: names that start with the query come before ones that merely conta
   const levels = searchCatalog("clean").map((hit) => hit.path.at(-1));
   assert.ok(levels[0].toLowerCase().startsWith("clean"), levels[0]);
   assert.equal(JSON.stringify(CATALOG), before);
-  assert.equal(CATEGORY_BY_ID.size, 23);
+  assert.equal(CATEGORY_BY_ID.size, 20);
 });
 
 test("every catalog category has a grid icon", async () => {
@@ -204,4 +217,15 @@ test("every catalog category has a grid icon", async () => {
   const { CATALOG } = await import("../src/lib/service-catalog.ts");
   for (const category of CATALOG) assert.notEqual(categoryIcon(category.id), "", category.name);
   assert.equal(categoryIcon("c99"), "", "an unknown id just shows no icon");
+});
+
+test("DEF-015: migration 0045 switches off exactly the three retired categories, with their services and subservices, and deletes nothing", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000045_retire_three_categories.sql", import.meta.url), "utf8");
+  for (const id of RETIRED_CATEGORY_IDS) assert.ok(sql.includes(`'${id}'`), id);
+  assert.equal((sql.match(/'c\d\d'/g) ?? []).filter((id, i, all) => all.indexOf(id) === i).length, 3, "no other category is touched");
+  assert.match(sql, /update public\.service_categories set enabled = false/);
+  assert.match(sql, /update public\.services set enabled = false/);
+  assert.match(sql, /update public\.subservices set enabled = false/);
+  assert.doesNotMatch(sql, /delete from|drop table|truncate/i, "nothing is deleted");
+  assert.match(sql, /service_catalog_meta set version = version \+ 1/, "the bump makes the sync pick members up");
 });
