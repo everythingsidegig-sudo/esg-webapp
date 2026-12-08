@@ -31,9 +31,17 @@ export async function POST(request: Request) {
 
   try {
     const admin = createAdminClient();
-    // Match the existing case-sensitive username uniqueness.
-    const { data: profile, error: profileError } = await admin
+    // The exact spelling wins (usernames are unique case-sensitively). If nothing matches exactly,
+    // accept a different capitalisation, but only when it identifies exactly one account: people
+    // type "tester01" for "Tester01", and an ambiguous match must never pick someone else's account.
+    let { data: profile, error: profileError } = await admin
       .from("profiles").select("id").eq("username", username).maybeSingle();
+    if (!profileError && !profile) {
+      const { data: matches, error: matchError } = await admin
+        .from("profiles").select("id").ilike("username", username.replace(/[\\%_]/g, "\\$&")).limit(2);
+      profileError = matchError;
+      if (!matchError && matches?.length === 1) profile = matches[0];
+    }
     if (profileError) return reply({ code: "username_signin_unavailable" }, 503);
     if (!profile) return invalid();
 
@@ -59,7 +67,9 @@ export async function POST(request: Request) {
       refresh_token: data.session.refresh_token,
     });
   } catch {
-    // Never log passwords, resolved emails, session tokens, or admin errors.
+    // Never log passwords, resolved emails, session tokens, or admin errors: only whether the
+    // server-side key is set, which is the usual reason username sign-in is unavailable.
+    console.error("[auth/sign-in] username sign-in unavailable", { serviceRoleKeyConfigured: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY) });
     return reply({ code: "username_signin_unavailable" }, 503);
   }
 }
