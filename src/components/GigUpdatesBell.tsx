@@ -14,7 +14,7 @@ export function notificationHref(n: Pick<Notification, "gig_id" | "type">) {
   // A new request lands on the Accept / Decline panel for the requested helper.
   if (n.type === "gig_request") return `/gigs/${n.gig_id}#request`;
   // A price proposal or its answer lands in the chat, where the Accept / Decline buttons are.
-  if (n.type.startsWith("price_")) return `/gigs/${n.gig_id}#messages`;
+  if (n.type.startsWith("price_") || n.type === "dispute_settlement_requested" || n.type === "dispute_reported") return `/gigs/${n.gig_id}#messages`;
   // Find Help Profile Swiping v1.0: a direct request has no UI on /gigs/[id] (that page has
   // never had a role for "pending direct-request recipient", unlike the old gig_request's
   // #request panel) -- the Interested/Decline/Accept actions live in My Gigs instead.

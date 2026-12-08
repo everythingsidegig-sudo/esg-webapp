@@ -9,6 +9,8 @@ const STYLES: Record<GigStatus, { label: string; className: string }> = {
   completed: { label: "Completed", className: "bg-blue-100 text-blue-800" },
   incomplete: { label: "Incomplete", className: "bg-red-100 text-red-800" },
   disputed: { label: "Disputed", className: "bg-red-200 text-red-900" },
+  dispute_settled: { label: "Dispute Settled – Closed", className: "bg-neutral-200 text-neutral-800" },
+  dispute_admin_closed: { label: "Admin Closed", className: "bg-neutral-200 text-neutral-800" },
   cancelled: { label: "Cancelled", className: "bg-orange-100 text-orange-800" },
 };
 
