@@ -6923,3 +6923,25 @@ test("DEF-011: SavedServices lists exactly the saved OFFER and NEED selections, 
     if (rows.length) assert.ok(text.includes(sub.name), "shows the saved subservice");
   }
 });
+
+test("DEF-013: Saved Services is grouped by category in collapsed drill-downs, with counts, and offers nothing to edit", async () => {
+  const [first, second] = serviceCatalogLib.CATALOG;
+  const rows = [
+    { selection_type: "OFFER", subservice_id: first.services[0].subservices[0].id, service_id: first.services[0].id, is_custom: false, custom_text: null },
+    { selection_type: "OFFER", subservice_id: first.services[0].subservices[1].id, service_id: first.services[0].id, is_custom: false, custom_text: null },
+    { selection_type: "OFFER", subservice_id: second.services[0].subservices[0].id, service_id: second.services[0].id, is_custom: false, custom_text: null },
+  ];
+  const app = await component("src/components/SavedServices.tsx", "SavedServices", {
+    client: { from: () => ({ select: () => ({ eq: async () => ({ data: rows, error: null }) }) }) },
+    mocks: { "@/lib/service-selection": serviceSelectionLib },
+  });
+  app.render({ userId: "u" }); await flush();
+  const tree = app.render({ userId: "u" });
+  const groups = nodes(tree, (node) => node.type === "details");
+  assert.equal(groups.length, 2, "one drill-down per category with saved services");
+  for (const group of groups) assert.ok(!group.props.open, "collapsed until opened");
+  assert.deepEqual(groups.map((group) => textOf(nodes(group, (n) => n.type === "summary")[0]).replace(/icon/g, "").trim()), [`${first.name}2 selected`, `${second.name}1 selected`]);
+  assert.ok(textOf(groups[0]).includes(first.services[0].subservices[1].name), "each category lists its own saved entries");
+  assert.ok(!textOf(groups[0]).includes(second.services[0].subservices[0].name), "and no other category's");
+  assert.equal(nodes(tree, (node) => ["button", "input", "textarea", "select", "form"].includes(node.type)).length, 0, "read-only: nothing to add, edit or remove here");
+});
