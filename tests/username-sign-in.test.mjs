@@ -14,6 +14,7 @@ function setup(options = {}) {
   const query = {
     select: () => query,
     eq: (key, value) => { calls.push(["lookup", key, value]); return query; },
+    ilike: (key, value) => { calls.push(["ilike", key, value]); return { limit: async () => ({ data: options.matches ?? [], error: null }) }; },
     maybeSingle: async () => ({
       data: options.missing ? null : { id: "user-1" },
       error: options.lookupError ? { message: "private diagnostic" } : null,
@@ -46,7 +47,7 @@ function setup(options = {}) {
   };
   const loaded = { exports: {} };
   runInNewContext("(function(require, module, exports) {" + code + "\n})", {
-    Response, URL, process: { env: { NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co",
+    Response, URL, console: { error() {} }, process: { env: { NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co",
       NEXT_PUBLIC_SUPABASE_ANON_KEY: "public-anon-key" } },
   })((id) => { assert.ok(mocks[id]); return mocks[id]; }, loaded, loaded.exports);
   return { POST: loaded.exports.POST, calls };
@@ -116,4 +117,17 @@ test("rejects malformed, oversized, and cross-origin requests before lookup", as
     assert.ok(response.status >= 400);
     assert.equal(calls.length, 0);
   }
+});
+
+test("DEF-012: a different capitalisation of a username still signs in, but only when it names exactly one account", async () => {
+  const one = setup({ missing: true, matches: [{ id: "user-1" }] });
+  const ok = await one.POST(request({ username: "tester_01", password: "Password123!" }));
+  assert.equal(ok.status, 200);
+  assert.deepEqual(one.calls[1], ["ilike", "username", "tester\\_01"], "the underscore is escaped so it matches literally, not as a wildcard");
+  const none = await setup({ missing: true }).POST(request({ username: "nobody1", password: "Password123!" }));
+  assert.equal(none.status, 401);
+  const ambiguous = setup({ missing: true, matches: [{ id: "user-1" }, { id: "user-2" }] });
+  const refused = await ambiguous.POST(request());
+  assert.equal(refused.status, 401, "two accounts differing only by case: never guess");
+  assert.equal(ambiguous.calls.some((call) => call[0] === "password"), false, "no password attempt is made for an ambiguous name");
 });
