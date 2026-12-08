@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/auth-context";
 import { friendlyError, safeNext } from "@/lib/journey";
 import { emptySelection, fromRows, toPayload, type Branch, type SelectionRow, type SelectionState } from "@/lib/service-selection";
 import { createClient } from "@/lib/supabase/client";
+import { syncMyServiceSelections } from "@/lib/service-sync";
 
 type Loaded = { selections: Record<Branch, SelectionState>; revisions: Record<Branch, number> };
 type RevisionRow = { selection_type: Branch; revision: number };
@@ -30,10 +31,11 @@ function ServicesInner() {
   useEffect(() => {
     if (!user) return;
     let active = true;
-    Promise.all([
+    // Bring older accounts up to the current catalog first, so this screen never shows retired entries.
+    syncMyServiceSelections(supabase).then(() => Promise.all([
       supabase.from("user_service_selections").select("subservice_id,service_id,is_custom,custom_text,selection_type").eq("user_id", user.id),
       supabase.from("service_selection_revisions").select("selection_type,revision").eq("user_id", user.id),
-    ]).then(([rows, revs]) => {
+    ])).then(([rows, revs]) => {
       if (!active) return;
       if (rows.error || revs.error) { setError("Couldn't load your services. Check your connection and try again."); return; }
       const stored = (rows.data as StoredRow[] | null) ?? [];

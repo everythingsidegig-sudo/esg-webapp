@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/Icon";
 import { createClient } from "@/lib/supabase/client";
+import { syncMyServiceSelections } from "@/lib/service-sync";
 import { BRANCH_LABEL, BRANCHES, fromRows, summarize, type Branch, type SelectionRow, type SummaryCategory } from "@/lib/service-selection";
 
 type StoredRow = SelectionRow & { selection_type: Branch };
@@ -21,6 +22,7 @@ export default function SavedServices({ userId }: { userId: string }) {
     async function load() {
       try {
         const supabase = createClient();
+        await syncMyServiceSelections(supabase);
         const { data, error } = await supabase.from("user_service_selections")
           .select("subservice_id,service_id,is_custom,custom_text,selection_type").eq("user_id", userId);
         if (!active) return;
