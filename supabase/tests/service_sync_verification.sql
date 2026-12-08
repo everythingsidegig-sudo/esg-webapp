@@ -2,6 +2,7 @@
 -- transaction that is rolled back at the end. It takes one existing member, gives them legacy skills, adds sample
 -- mappings, and checks the sync: unmapped values are flagged and assign nothing, approved mappings apply once, a
 -- second run changes nothing, regulated and retired entries are never activated, a retired selection is archived.
+-- (Uses real old category names, because the profile trigger rejects anything else.)
 -- Any failed check raises an exception; success prints PASS.
 begin;
 do $$
@@ -17,7 +18,7 @@ begin
   delete from public.user_service_selections where user_id = v_user;
   delete from public.service_legacy_migrated where user_id = v_user;
   delete from public.service_migration_exceptions where user_id = v_user;
-  update public.profiles set skills = '["LegacyOne","LegacyRetired","LegacyUnmapped"]'::jsonb, services = '[]'::jsonb where id = v_user;
+  update public.profiles set skills = '["Cleaning","Handyman","Errands"]'::jsonb, services = '[]'::jsonb where id = v_user;
 
   -- 1. nothing approved yet: flagged, nothing assigned
   v_out := esg_private.sync_service_selections(v_user);
@@ -28,15 +29,15 @@ begin
 
   -- 2. approve two mappings (one real, one retired); a third value stays unmapped
   insert into public.service_legacy_mappings (legacy_value, target_subservice_id, mapping_type, approved) values
-    ('LegacyOne', v_sub, 'exact', true), ('LegacyRetired', null, 'retired', true);
+    ('Cleaning', v_sub, 'exact', true), ('Handyman', null, 'retired', true);
   perform esg_private.sync_service_selections(v_user);
   if not exists (select 1 from public.user_service_selections where user_id = v_user and subservice_id = v_sub and selection_type = 'OFFER')
     then raise exception 'FAIL: approved mapping not applied'; end if;
   select count(*) into v_before from public.user_service_selections where user_id = v_user;
   if v_before <> 1 then raise exception 'FAIL: expected exactly 1 selection, got %', v_before; end if;
-  if exists (select 1 from public.service_migration_exceptions where user_id = v_user and source_ref = 'LegacyUnmapped' and status = 'resolved')
+  if exists (select 1 from public.service_migration_exceptions where user_id = v_user and source_ref = 'Errands' and status = 'resolved')
     then raise exception 'FAIL: an unmapped value was resolved'; end if;
-  if not exists (select 1 from public.service_migration_exceptions where user_id = v_user and source_ref = 'LegacyRetired' and reason = 'retired')
+  if not exists (select 1 from public.service_migration_exceptions where user_id = v_user and source_ref = 'Handyman' and reason = 'retired')
     then raise exception 'FAIL: retired value not flagged'; end if;
 
   -- 3. repeat run: no change, no duplicates
