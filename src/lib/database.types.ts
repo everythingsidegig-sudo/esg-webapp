@@ -12,6 +12,8 @@ export type GigStatus =
   | "completed"
   | "incomplete"
   | "disputed"
+  | "dispute_settled"
+  | "dispute_admin_closed"
   | "cancelled";
 
 export type PriceType = "fixed" | "negotiable";
@@ -188,6 +190,24 @@ export interface Block {
   created_at: string;
 }
 
+// ESG-FS-DISP-002: one settlement record per disputed gig.
+export type DisputeSettlementStatus = "requested" | "reported" | "settled" | "admin_closed";
+export interface DisputeSettlement {
+  gig_id: string;
+  status: DisputeSettlementStatus;
+  requested_by: string | null;
+  requested_at: string | null;
+  agreed_by: string | null;
+  agreed_at: string | null;
+  reported_by: string | null;
+  reported_at: string | null;
+  report_reason: string | null;
+  closed_by: string | null;
+  closed_at: string | null;
+  closure_outcome: "resolved" | "no_action" | "other" | null;
+  closure_reason: string | null;
+}
+
 export interface Notification {
   id: string;
   recipient_id: string;
@@ -210,6 +230,7 @@ export interface Database {
       claims: { Row: Claim; Insert: Partial<Claim>; Update: Partial<Claim> };
       gig_private_locations: { Row: GigPrivateLocation; Insert: Partial<GigPrivateLocation>; Update: Partial<GigPrivateLocation> };
       chat_messages: { Row: ChatMessage; Insert: Partial<ChatMessage>; Update: Partial<ChatMessage> };
+      dispute_settlements: { Row: DisputeSettlement; Insert: Partial<DisputeSettlement>; Update: Partial<DisputeSettlement> };
       notifications: { Row: Notification; Insert: Partial<Notification>; Update: Partial<Notification> };
       price_proposals: { Row: PriceProposal; Insert: Partial<PriceProposal>; Update: Partial<PriceProposal> };
       blocks: { Row: Block; Insert: Partial<Block>; Update: Partial<Block> };
@@ -217,6 +238,13 @@ export interface Database {
       gig_proof_photos: { Row: GigProofPhoto; Insert: Partial<GigProofPhoto>; Update: Partial<GigProofPhoto> };
     };
     Functions: {
+      request_dispute_settlement: { Args: { p_gig_id: string }; Returns: void };
+      agree_dispute_settlement: { Args: { p_gig_id: string }; Returns: void };
+      report_dispute: { Args: { p_gig_id: string; p_reason: string }; Returns: void };
+      admin_close_dispute: { Args: { p_gig_id: string; p_outcome: string; p_reason: string }; Returns: void };
+      admin_dispute_queue: { Args: Record<string, never>; Returns: { gig_id: string; title: string; poster_username: string | null; helper_username: string | null; reporter_username: string | null; report_reason: string | null; reported_at: string; requested_at: string | null }[] };
+      admin_dispute_messages: { Args: { p_gig_id: string }; Returns: { id: string; sender_username: string | null; body: string; created_at: string }[] };
+      is_esg_admin: { Args: Record<string, never>; Returns: boolean };
       ensure_profile: { Args: Record<string, never>; Returns: Profile };
       save_onboarding: { Args: { p_username: string; p_photo_url: string | null; p_location_text: string; p_lat: number | null; p_lng: number | null; p_skills: string[]; p_services: string[] }; Returns: Profile };
       create_gig: { Args: { p_request_id: string; p_service_type: string; p_title: string; p_description: string; p_amount: number; p_price_type: string; p_scheduled_at: string | null; p_location_text: string; p_lat: number | null; p_lng: number | null; p_photo_url?: string | null; p_publish?: boolean; p_tag_ids?: string[]; p_private_address?: string | null; p_requested_helper_id?: string | null; p_find_helpers?: boolean }; Returns: Gig };

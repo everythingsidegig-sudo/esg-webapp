@@ -117,6 +117,9 @@ async function component(path, name, overrides = {}) {
     "@/components/ProfilePhoto": { default: "profile-photo" },
     "@/components/OfferedServices": { default: "offered-services" },
     "@/components/SavedServices": { default: "saved-services" },
+    "@/components/SettleDisputeButton": { default: "settle-dispute-button" },
+    "@/components/DisputePanel": { default: "dispute-panel" },
+    "@/lib/disputes": disputeLib,
     "@/components/DeleteAccount": { default: "delete-account" },
     "@/components/HowItWorks": { default: "how-it-works" },
     "@/components/Icon": { default: "icon" },
@@ -6922,6 +6925,119 @@ test("DEF-011: SavedServices lists exactly the saved OFFER and NEED selections, 
     assert.equal((text.match(/None chosen yet\./g) ?? []).length, expectNone);
     if (rows.length) assert.ok(text.includes(sub.name), "shows the saved subservice");
   }
+});
+
+// ===========================================================================
+// ESG-FS-DISP-002: dispute settlement, escalation and closure
+// ===========================================================================
+const disputeLib = await loadLib("src/lib/disputes.ts", {});
+const disputedGig = { id: "g1", status: "disputed", poster_id: "poster", selected_provider_id: "helper", title: "Move sofa" };
+
+test("DISP AT-01/02/03: the settle action shows for both participants of a disputed gig only, and states stop duplicate requests", () => {
+  const view = (gig, settlement, userId) => disputeLib.disputeView(gig, settlement, userId).kind;
+  assert.equal(view(disputedGig, null, "poster"), "settle", "poster sees it (My Gigs > I Need Help)");
+  assert.equal(view(disputedGig, null, "helper"), "settle", "helper sees it (My Gigs > I'm Helping)");
+  assert.equal(view(disputedGig, null, "stranger"), "none", "not a participant");
+  for (const status of ["active", "in_progress", "awaiting_payment", "completed", "incomplete", "cancelled", "dispute_settled", "dispute_admin_closed"]) {
+    assert.equal(view({ ...disputedGig, status }, null, "poster"), "none", `${status}: no button`);
+  }
+  const requested = { status: "requested", requested_by: "poster" };
+  assert.equal(view(disputedGig, requested, "poster"), "requested_by_me", "Settlement Requested, no second request");
+  assert.equal(view(disputedGig, requested, "helper"), "requested_by_other", "the other person is pointed at the chat");
+  assert.equal(view(disputedGig, { status: "reported", requested_by: "poster" }, "helper"), "reported");
+});
+
+test("DISP-001: the My Gigs card for a disputed gig carries Settle Dispute & Close; non-disputed cards carry nothing", async () => {
+  const source = await readFile(new URL("../src/app/my-gigs/page.tsx", import.meta.url), "utf8");
+  assert.equal((source.match(/<SettleDisputeButton /g) ?? []).length, 2, "both the poster card and the helper card");
+  const requests = [];
+  const make = (view) => component("src/components/SettleDisputeButton.tsx", "SettleDisputeButton", {
+    client: { rpc: async (name, args) => { requests.push([name, args]); return { error: null }; } },
+    mocks: { "@/lib/disputes": { ...disputeLib, notifyAdmin: async (gigId, event) => { requests.push(["notify-admin", gigId, event]); } }, "next/link": { default: "a" } },
+  });
+  const none = await make(); assert.equal(none.render({ gigId: "g1", view: { kind: "none" }, onChanged() {} }), null);
+  const app = await make(); let changed = 0;
+  const props = { gigId: "g1", view: { kind: "settle" }, onChanged: () => { changed++; } };
+  let tree = app.render(props);
+  button(tree, "Settle Dispute & Close").props.onClick();
+  tree = app.render(props);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [], "one confirmation first: nothing is sent by the first tap");
+  await button(tree, "Send request").props.onClick(); await flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [["request_dispute_settlement", { p_gig_id: "g1" }], ["notify-admin", "g1", "requested"]]);
+  assert.equal(changed, 1);
+  const waiting = await make();
+  assert.match(textOf(waiting.render({ gigId: "g1", view: { kind: "requested_by_me" }, onChanged() {} })), /Settlement Requested/);
+});
+
+test("DISP-006/008: the other person must explicitly agree; Send Report sits at the bottom of the dispute chat; closed states say so", async () => {
+  const calls = [];
+  const make = () => component("src/components/DisputePanel.tsx", "DisputePanel", {
+    client: { rpc: async (name, args) => { calls.push([name, args]); return { error: null }; } },
+    globals: { fetch: async () => ({ ok: true }) },
+    mocks: { "@/lib/disputes": disputeLib, "@/components/SettleDisputeButton": { default: "settle-button" } },
+  });
+  const asked = { gig_id: "g1", status: "requested", requested_by: "poster" };
+  const app = await make();
+  let props = { gig: disputedGig, userId: "helper", settlement: asked, onChanged() {} };
+  let tree = app.render(props);
+  button(tree, "Agree to Settle").props.onClick(); tree = app.render(props);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [], "agreeing needs a confirmation too");
+  await button(tree, "Yes, settle and close").props.onClick(); await flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["agree_dispute_settlement", { p_gig_id: "g1" }]]);
+  // the requester cannot agree to their own request
+  const own = (await make()).render({ ...props, userId: "poster" });
+  assert.equal(button(own, "Agree to Settle"), undefined);
+  assert.match(textOf(own), /Waiting for the other person/);
+  // Send Report
+  const reporter = await make(); calls.length = 0;
+  tree = reporter.render(props);
+  button(tree, "Send Report").props.onClick(); tree = reporter.render(props);
+  nodes(tree, (n) => n.type === "textarea")[0].props.onChange({ target: { value: "Never showed up" } });
+  tree = reporter.render(props);
+  await nodes(tree, (n) => n.type === "form")[0].props.onSubmit({ preventDefault() {} }); await flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["report_dispute", { p_gig_id: "g1", p_reason: "Never showed up" }]]);
+  // closed states
+  const closed = async (status, extra = {}) => textOf((await make()).render({ gig: { ...disputedGig, status }, userId: "poster", settlement: { ...asked, ...extra }, onChanged() {} }));
+  assert.match(await closed("dispute_settled"), /Dispute Settled – Closed/);
+  assert.match(await closed("dispute_admin_closed", { closure_reason: "Refunded in person" }), /Admin Closed[\s\S]*Refunded in person/);
+  assert.match(await closed("dispute_settled"), /doesn.t change the payment status/, "closure never implies payment");
+  assert.equal((await make()).render({ gig: { ...disputedGig, status: "completed" }, userId: "poster", settlement: null, onChanged() {} }), null);
+});
+
+test("DISP: the gig chat stays open during a dispute and the old 'not handled in-app' message is gone", async () => {
+  const page = await readFile(new URL("../src/app/gigs/[id]/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /readOnly=\{gig\.status !== "in_progress" && gig\.status !== "active" && gig\.status !== "disputed"\}/);
+  assert.match(page, /<DisputePanel /);
+  assert.doesNotMatch(page, /Resolution isn&apos;t handled in-app yet/);
+});
+
+test("DISP database: one terminal closure, participants/admin only, audit trail, no payment writes", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000043_dispute_settlement.sql", import.meta.url), "utf8");
+  const enumSql = await readFile(new URL("../supabase/migrations/20240101000042_dispute_status_values.sql", import.meta.url), "utf8");
+  assert.match(enumSql, /add value if not exists 'dispute_settled'/);
+  assert.match(enumSql, /add value if not exists 'dispute_admin_closed'/);
+  assert.doesNotMatch(enumSql, /create function|update /i, "enum values only, per the one-value-per-transaction rule");
+  for (const fn of ["request_dispute_settlement", "agree_dispute_settlement", "report_dispute", "admin_close_dispute"]) {
+    const body = sql.match(new RegExp(`create function public\\.${fn}\\([\\s\\S]+?\\n\\$\\$;`))[0];
+    assert.match(body, /security definer set search_path = ''/, `${fn} is a locked-down definer function`);
+    assert.match(body, /Authentication required/, `${fn} needs a session`);
+    assert.match(body, /for update/, `${fn} locks the gig so only one closure can win`);
+    assert.match(body, /dispute_events/, `${fn} writes the audit trail`);
+    assert.doesNotMatch(body, /paid|payment|money/i, `${fn} never touches payment state`);
+  }
+  assert.match(sql.match(/create function public\.admin_close_dispute[\s\S]+?\n\$\$;/)[0], /is_esg_admin\(\)/, "only an administrator can close administratively");
+  assert.match(sql, /status <> 'reported'/, "and only a reported dispute");
+  assert.match(sql, /requested_by = auth\.uid\(\) then raise exception 'The other person has to agree/, "your own request is not their agreement");
+  assert.match(sql, /status in \('active', 'in_progress', 'disputed'\)/, "chat remains writable while disputed");
+  assert.match(sql, /revoke all on public\.dispute_settlements, public\.dispute_events from anon, authenticated;/, "no direct client writes");
+});
+
+test("DISP-003: the admin email route is participant-only, uses configuration not a hardcoded address, sends no chat content, and never repeats", async () => {
+  const source = await readFile(new URL("../src/app/api/disputes/notify-admin/route.ts", import.meta.url), "utf8");
+  assert.match(source, /process\.env\.ESG_ADMIN_EMAIL/);
+  assert.doesNotMatch(source, /to: \["[^"]*@/, "the recipient is never a literal address");
+  assert.doesNotMatch(source, /chat_messages/, "no chat content in the email");
+  assert.match(source, /event", "admin_emailed"/, "an email already sent for the event is not sent again");
 });
 
 test("DEF-013: Saved Services is grouped by category in collapsed drill-downs, with counts, and offers nothing to edit", async () => {

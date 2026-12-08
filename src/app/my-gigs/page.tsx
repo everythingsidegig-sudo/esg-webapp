@@ -15,8 +15,10 @@ import {
 } from "@/lib/my-gigs";
 import { formatMoney } from "@/lib/money";
 import { rpcActionError } from "@/lib/journey";
-import type { ClaimState, DirectRequest, DirectRequestState, Gig, GigWithTags } from "@/lib/database.types";
+import type { ClaimState, DirectRequest, DirectRequestState, DisputeSettlement, Gig, GigWithTags } from "@/lib/database.types";
 import Icon from "@/components/Icon";
+import SettleDisputeButton from "@/components/SettleDisputeButton";
+import { disputeView } from "@/lib/disputes";
 
 type PosterRow = { gig: GigWithTags; proposals: number; helper: string | null; requestedTo: string | null };
 type HelperRow = { gig: GigWithTags; claimState: ClaimState | null; offer: number | null; customer: string | null };
@@ -58,9 +60,11 @@ const REQUEST_STATE_LABEL: Record<DirectRequestState, string> = {
   pending: "Pending", interested: "Interested", declined: "Declined", accepted: "Accepted", closed: "Closed",
 };
 
+type DisputeCtx = { settlements: Map<string, DisputeSettlement>; userId: string; onChanged: () => void };
+
 function posterCard({ gig, proposals, helper, requestedTo }: PosterRow, savedNonPublic: {
   sentRequests: SentRequestRow[]; busy: string | null; onCancel: (gigId: string) => void; onAccept: (requestId: string) => void;
-}) {
+}, dispute: DisputeCtx) {
   const section = posterSection(gig);
   return (
     <div key={gig.id} className="rounded-2xl border border-neutral-200 bg-white shadow-sm">
@@ -112,6 +116,7 @@ function posterCard({ gig, proposals, helper, requestedTo }: PosterRow, savedNon
           : <span />}
         <Link href={`/gigs/${gig.id}`} className="touch-link text-sm font-medium text-brand-700">View gig</Link>
       </div>
+      <SettleDisputeButton gigId={gig.id} view={disputeView(gig, dispute.settlements.get(gig.id), dispute.userId)} onChanged={dispute.onChanged} />
     </div>
   );
 }
@@ -152,7 +157,7 @@ function receivedRequestCard({ request, gig, posterName }: ReceivedRequestRow, b
   );
 }
 
-function helperCard({ gig, claimState, offer, customer }: HelperRow, userId: string) {
+function helperCard({ gig, claimState, offer, customer }: HelperRow, userId: string, dispute: DisputeCtx) {
   const section = helperSection(gig, claimState, userId);
   const badge = helperBadge(section, gig, claimState);
   return (
@@ -174,6 +179,7 @@ function helperCard({ gig, claimState, offer, customer }: HelperRow, userId: str
       <div className="flex justify-end border-t border-neutral-100 px-4">
         <Link href={`/gigs/${gig.id}`} className="touch-link text-sm font-medium text-brand-700">View gig</Link>
       </div>
+      <SettleDisputeButton gigId={gig.id} view={disputeView(gig, dispute.settlements.get(gig.id), userId)} onChanged={dispute.onChanged} />
     </div>
   );
 }
@@ -198,6 +204,9 @@ function MyGigsInner() {
   const [receivedRequests, setReceivedRequests] = useState<ReceivedRequestRow[]>([]);
   const [requestBusy, setRequestBusy] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
+  // ESG-FS-DISP-002: settlement records for the disputed gigs on this screen (either tab).
+  const [settlements, setSettlements] = useState<Map<string, DisputeSettlement>>(new Map());
+  const [disputeReload, setDisputeReload] = useState(0);
   // "Not now" sends a waiting request to the back of the deck without answering it. Only remembered
   // while this page is open: it is a way to look at the next one, not a saved decision.
   const [setAside, setSetAside] = useState<string[]>([]);
@@ -290,6 +299,19 @@ function MyGigsInner() {
     return () => { alive = false; };
   }, [user, supabase, helpingReload]);
 
+  const disputedIds = [...posted, ...helping].filter((row) => row.gig.status === "disputed").map((row) => row.gig.id).join(",");
+  useEffect(() => {
+    if (!user || !disputedIds) return;
+    let alive = true;
+    supabase.from("dispute_settlements").select("*").in("gig_id", disputedIds.split(","))
+      .then(({ data, error }) => {
+        if (error || !alive) return;
+        setSettlements(new Map(((data ?? []) as DisputeSettlement[]).map((row) => [row.gig_id, row])));
+      });
+    return () => { alive = false; };
+  }, [user, supabase, disputedIds, disputeReload]);
+  const dispute: DisputeCtx = { settlements, userId: user?.id ?? "", onChanged: () => setDisputeReload((value) => value + 1) };
+
   async function cancelSavedGig(gigId: string) {
     if (requestBusy) return;
     setRequestBusy(gigId);
@@ -349,7 +371,7 @@ function MyGigsInner() {
               if (rows.length === 0) return null;
               return <section key={key} aria-label={label} className="space-y-2">
                 <h2 className="text-sm font-semibold text-neutral-500">{label} ({rows.length})</h2>
-                {rows.map((row) => posterCard(row, { sentRequests: sentRequests.get(row.gig.id) ?? [], busy: requestBusy, onCancel: (gigId) => void cancelSavedGig(gigId), onAccept: (requestId) => void acceptRequest(requestId) }))}
+                {rows.map((row) => posterCard(row, { sentRequests: sentRequests.get(row.gig.id) ?? [], busy: requestBusy, onCancel: (gigId) => void cancelSavedGig(gigId), onAccept: (requestId) => void acceptRequest(requestId) }, dispute))}
               </section>;
             })
         ) : (
@@ -386,7 +408,7 @@ function MyGigsInner() {
                 if (rows.length === 0) return null;
                 return <section key={key} aria-label={label} className="space-y-2">
                   <h2 className="text-sm font-semibold text-neutral-500">{label} ({rows.length})</h2>
-                  {rows.map((row) => helperCard(row, user!.id))}
+                  {rows.map((row) => helperCard(row, user!.id, dispute))}
                 </section>;
               })}
             </>

@@ -18,7 +18,8 @@ import ProofPhotos from "@/components/ProofPhotos";
 import { canAddProofPhotos } from "@/lib/proof-photos";
 import TagChip from "@/components/TagChip";
 import { gigTagNames } from "@/lib/tags";
-import type { Claim, ClaimState, CompletionOutcome, ExitReason, FeedbackType, GigWithTags, IncompleteChoice, PublicProfile } from "@/lib/database.types";
+import DisputePanel from "@/components/DisputePanel";
+import type { Claim, ClaimState, CompletionOutcome, DisputeSettlement, ExitReason, FeedbackType, GigWithTags, IncompleteChoice, PublicProfile } from "@/lib/database.types";
 import Icon from "@/components/Icon";
 
 const EXIT_REASONS: { value: ExitReason; label: string }[] = [
@@ -37,6 +38,7 @@ function GigDetails({ id }: { id: string }) {
   const [gig, setGig] = useState<GigWithTags | null | undefined>(undefined);
   const [claims, setClaims] = useState<ClaimWithProfile[]>([]);
   const [myClaim, setMyClaim] = useState<Claim | null>(null);
+  const [settlement, setSettlement] = useState<DisputeSettlement | null>(null);
   // For a private request, how the requested helper has answered (the poster's view of it).
   const [requestClaim, setRequestClaim] = useState<ClaimState | null>(null);
   const [myCompletion, setMyCompletion] = useState<CompletionOutcome | null>(null);
@@ -116,6 +118,14 @@ function GigDetails({ id }: { id: string }) {
         .eq("provider_id", user.id)
         .maybeSingle();
       setMyClaim((claimRow as Claim) ?? null);
+
+      // ESG-FS-DISP-002: the settlement record (if any) for a disputed or already-closed dispute.
+      if (gigData.status === "disputed" || gigData.status === "dispute_settled" || gigData.status === "dispute_admin_closed") {
+        const { data: settlementRow } = await supabase.from("dispute_settlements").select("*").eq("gig_id", id).maybeSingle();
+        setSettlement((settlementRow as DisputeSettlement | null) ?? null);
+      } else {
+        setSettlement(null);
+      }
 
       const { data: completionRow } = await supabase
         .from("gig_completions")
@@ -766,15 +776,17 @@ function GigDetails({ id }: { id: string }) {
             </div>
           )}
 
-          {(gig.status === "in_progress" || gig.status === "active" || gig.status === "completed" || gig.status === "incomplete") && (
+          {(gig.status === "in_progress" || gig.status === "active" || gig.status === "completed" || gig.status === "incomplete"
+            || gig.status === "disputed" || gig.status === "dispute_settled" || gig.status === "dispute_admin_closed") && (
             <section id="messages" aria-label="Messages" className="scroll-mt-20 space-y-2">
               <h2 className="font-medium">Messages</h2>
-              <ChatPanel gigId={id} currentUserId={user!.id} readOnly={gig.status !== "in_progress" && gig.status !== "active"}
+              <ChatPanel gigId={id} currentUserId={user!.id} readOnly={gig.status !== "in_progress" && gig.status !== "active" && gig.status !== "disputed"}
                 // The price can be negotiated in the chat until the helper asks to start (rules: migration 0021).
                 // Only a negotiable gig has a price to haggle over: a fixed price is take it or leave it.
                 negotiation={{ open: negotiable && gig.status === "active" && !!gig.selected_provider_id && !gig.start_requested_at, agreedAmount: Number(gig.agreed_amount ?? gig.amount) }}
                 otherName={(() => { const other = isPoster ? gig.selected_provider_id : gig.poster_id; return other && people[other] ? `@${people[other]}` : undefined; })()}
                 onPriceChanged={() => { void loadAll(); }} />
+              <DisputePanel gig={gig} userId={user!.id} settlement={settlement} onChanged={() => { void loadAll(); }} />
             </section>
           )}
 
@@ -872,11 +884,6 @@ function GigDetails({ id }: { id: string }) {
         </section>
       )}
 
-      {gig.status === "disputed" && (
-        <p className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
-          This gig is under dispute. Resolution isn&apos;t handled in-app yet.
-        </p>
-      )}
     </div>
   );
 }

@@ -28,7 +28,9 @@ export function posterSection(gig: GigLike): PosterSection {
     case "in_progress":
     case "awaiting_payment": return "in_progress";
     case "completed":
-    case "incomplete": return "completed";
+    case "incomplete":
+    case "dispute_settled":
+    case "dispute_admin_closed": return "completed";
     case "disputed": return "disputed";
     case "cancelled": return "cancelled";
   }
@@ -54,7 +56,9 @@ export function helperSection(gig: GigLike, claimState: ClaimState | null, userI
       case "in_progress":
       case "awaiting_payment": return "in_progress";
       case "completed":
-      case "incomplete": return "completed";
+      case "incomplete":
+      case "dispute_settled":
+      case "dispute_admin_closed": return "completed";
       case "disputed": return "disputed";
       default: return "closed";
     }
@@ -74,7 +78,10 @@ export function helperBadge(section: HelperSection, gig: GigLike, claimState: Cl
     case "proposals": return gig.selected_provider_id ? { label: "On hold", tone: "neutral" } : { label: "Proposal pending", tone: "pending" };
     case "accepted": return { label: "Accepted", tone: "good" };
     case "in_progress": return { label: gig.status === "awaiting_payment" ? "Awaiting payment" : "In progress", tone: "good" };
-    case "completed": return { label: gig.status === "incomplete" ? "Incomplete" : "Completed", tone: "neutral" };
+    case "completed":
+      if (gig.status === "dispute_settled") return { label: "Dispute Settled – Closed", tone: "neutral" };
+      if (gig.status === "dispute_admin_closed") return { label: "Admin Closed", tone: "neutral" };
+      return { label: gig.status === "incomplete" ? "Incomplete" : "Completed", tone: "neutral" };
     case "disputed": return { label: "Disputed", tone: "bad" };
     case "closed":
       if (gig.status === "cancelled") return { label: "Gig cancelled", tone: "bad" };
