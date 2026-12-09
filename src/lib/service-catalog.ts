@@ -1,230 +1,188 @@
-// ESG-DEF-015: three categories are RETIRED (RETIRED_CATEGORY_IDS): they keep their ids and rows, but are switched
-// off (migration 0045 sets enabled = false), so CATALOG below holds the 20 active categories. FULL_CATALOG still has all 23,
-// because the shipped database seed (0041) was generated from them.
+// The ESG service catalog: the 20 active categories -> services -> subservices, transcribed from Appendix A of
+// "ESG Registration Service Selection — 23 Categories" (v1.0, 2 November 2026), less the three categories that
+// ESG-DEF-015 retired afterwards (RETIRED_CATEGORY_IDS; migration 0045 switched them off).
 //
-// The ESG service catalog: 23 categories -> services -> subservices (spec "ESG Registration —
-// Services Selection" v2.0, section 11). The 23 category names come from the spec. THE SERVICES AND
-// SUBSERVICES BELOW ARE A DRAFT: the spec points at a separately approved "ESG Registration Service
-// Selection — 23 Categories" master catalog that was not available, so this was written to be reviewed and
-// corrected. Subservices the spec itself names (the mobile mockup's App & Software Testing, Computer
-// Assistance, Mobile Devices > App Setup, Internet & Networking, Smart Home, Business > App Data Entry)
-// are included exactly as drawn.
+// IDs are STABLE and never reused: c<category>s<service>u<subservice> (c12s05u02). The numbers are written out
+// below because they no longer follow list order: an entry keeps an earlier id only where its name is unchanged,
+// everything else got the next free number. Array order is display order. To change the catalog, add entries with
+// new numbers and write a new migration; migration 0046 is generated from this file by
+// scripts/gen-catalog-update.mjs, and a test fails if the database and this file drift apart.
 //
-// Scope rules from the spec (section 12): specialized childcare, senior personal care, healthcare and
-// professional legal/financial advisory are NOT part of the catalog (categories 09 and 10 are
-// household/companionship help only). Services that need a licence in many places are flagged
-// `regulated`: a member can record them, but they are not matched in helper search until a
-// verification/eligibility control exists (spec AC-17).
-//
-// IDs are positional and STABLE: c<category>s<service>u<subservice> (c12s05u02). Never renumber or reorder
-// shipped entries; append new ones. The database seed (migration 0041) is generated from this file by
-// scripts/gen-catalog-seed.mjs, and a test fails if the two drift apart.
+// `regulated` services (childcare, passenger and pet transport, pet boarding, electrical, plumbing, gas and HVAC,
+// construction and property trades, beauty and massage) can be recorded but are not matched in helper search
+// until a verification/eligibility control exists (spec FR-16 and safety note).
 
 export type CatalogSubservice = { id: string; name: string };
 export type CatalogService = { id: string; name: string; regulated: boolean; subservices: CatalogSubservice[] };
 export type CatalogCategory = { id: string; name: string; services: CatalogService[] };
 
-// [service name, subservice names, "regulated"?]
-type RawService = [string, string[]] | [string, string[], "regulated"];
-type RawCategory = [string, RawService[]];
+// [service number, service name, "<number> <subservice name>"[], "regulated"?]
+type RawService = [string, string, string[]] | [string, string, string[], "regulated"];
+type RawCategory = [string, string, RawService[]];
 
 const RAW: RawCategory[] = [
-  ["Home Cleaning & Housekeeping", [
-    ["General Cleaning", ["Regular house cleaning", "Deep cleaning", "Dusting & vacuuming", "Mopping floors", "Kitchen cleaning", "Bathroom cleaning"]],
-    ["Move-in / Move-out Cleaning", ["Empty home cleaning", "Inside cabinets & appliances", "Baseboards & windows", "Post-move cleanup"]],
-    ["Window & Glass Cleaning", ["Interior windows", "Exterior windows (ground level)", "Mirrors & glass doors", "Screens & tracks"]],
-    ["Laundry & Linens", ["Wash, dry & fold", "Ironing", "Bed linen change", "Hand-washing delicates"]],
-    ["Specialty & Post-Event Cleaning", ["Post-party cleanup", "Garage cleaning", "Basement or attic cleaning", "Oven & fridge cleaning"]],
+  ["c01", "Home Cleaning & Housekeeping", [
+    ["01", "General Cleaning", ["07 Regular cleaning", "08 One-time cleaning", "02 Deep cleaning", "09 Move-in cleaning", "10 Move-out cleaning", "11 Post-renovation cleaning", "12 Vacation rental cleaning"]],
+    ["06", "Room Cleaning", ["01 Kitchen cleaning", "02 Bathroom cleaning", "03 Bedroom cleaning", "04 Living room cleaning", "05 Basement cleaning", "06 Garage cleaning", "07 Balcony cleaning"]],
+    ["07", "Specialized Cleaning", ["01 Window cleaning", "02 Carpet cleaning", "03 Rug cleaning", "04 Upholstery cleaning", "05 Mattress cleaning", "06 Oven cleaning", "07 Refrigerator cleaning", "08 Tile and grout cleaning", "09 Disinfection"]],
+    ["08", "Laundry & Housekeeping", ["01 Laundry washing", "02 Laundry folding", "03 Ironing", "04 Bed linen changing", "05 Dishwashing", "06 Household tidying"]],
+    ["09", "Commercial Cleaning", ["01 Office cleaning", "02 Retail cleaning", "03 Restaurant cleaning", "04 Post-event cleaning"]],
   ]],
-  ["Furniture Assembly & Installation", [
-    ["Furniture Assembly", ["Beds & bed frames", "Dressers & wardrobes", "Desks & office furniture", "Bookcases & shelving units", "Tables & chairs", "Outdoor furniture"]],
-    ["Wall Mounting", ["TV mounting", "Shelves & floating shelves", "Mirrors & artwork", "Curtain rods & blinds"]],
-    ["Kids' & Baby Furniture Assembly", ["Cribs & changing tables", "Toddler beds", "Playsets & swings", "Kids' desks & storage"]],
-    ["Disassembly & Reassembly", ["Disassemble for a move", "Reassemble after a move", "Sort & bag hardware"]],
+  ["c02", "Furniture Assembly & Installation", [
+    ["01", "Furniture Assembly", ["07 Bed assembly", "08 Desk assembly", "09 Chair assembly", "10 Table assembly", "11 Dresser assembly", "12 Wardrobe assembly", "13 Bookshelf assembly", "14 Cabinet assembly", "15 IKEA furniture assembly"]],
+    ["05", "Outdoor Assembly", ["01 Patio furniture", "02 Barbecue grill assembly", "03 Gazebo assembly", "04 Outdoor playset assembly", "05 Shed assembly"]],
+    ["06", "Equipment Assembly", ["01 Exercise equipment", "02 Treadmill assembly", "03 Stationary bike assembly", "04 Toy assembly", "05 Crib assembly"]],
+    ["07", "Mounting & Hanging", ["01 TV mounting", "02 Picture hanging", "03 Mirror mounting", "04 Shelf installation", "05 Curtain rod installation", "06 Blind installation", "07 Whiteboard mounting"]],
+    ["08", "Furniture Disassembly", ["01 Bed disassembly", "02 Desk disassembly", "03 Wardrobe disassembly", "04 Furniture relocation preparation"]],
   ]],
-  ["Handyman & Minor Repairs", [
-    ["General Home Repairs", ["Squeaky doors & hinges", "Patch small wall holes", "Tighten loose fixtures", "Replace door handles & basic locks", "Caulking & weatherstripping", "Replace cabinet hardware"]],
-    ["Painting & Touch-ups", ["Interior touch-ups", "Single-room painting", "Trim & baseboards", "Furniture painting"]],
-    ["Light Carpentry", ["Build simple shelves", "Repair wood furniture", "Door trimming", "Trim installation"]],
-    ["Home Maintenance Checks", ["Smoke alarm battery changes", "Seasonal home checklist", "Light bulb replacement", "Gutter cleaning (ground level)"]],
-    ["Safety & Accessory Installs", ["Towel bars & hooks", "Battery doorbells", "Child-safety gates", "Window & door stoppers"]],
+  ["c03", "Handyman & Minor Repairs", [
+    ["06", "General Repairs", ["01 Door repair", "02 Door handle replacement", "03 Cabinet repair", "04 Drawer repair", "05 Furniture repair", "06 Hinge replacement", "07 Screen repair"]],
+    ["07", "Walls & Surfaces", ["01 Drywall patching", "02 Small hole repair", "03 Caulking", "04 Grout repair", "05 Tile repair", "06 Weatherstripping"]],
+    ["08", "Painting & Decorating", ["01 Interior painting", "02 Exterior painting", "03 Touch-up painting", "04 Wallpaper installation", "05 Wallpaper removal", "06 Fence staining", "07 Deck staining"]],
+    ["09", "Carpentry", ["01 Trim repair", "02 Baseboard installation", "03 Shelving repair", "04 Wooden furniture repair", "05 Minor fence repair"]],
+    ["10", "Hardware Installation", ["01 Door lock installation", "02 Doorbell installation", "03 Cabinet hardware", "04 Hooks and hangers", "05 Child safety locks"]],
   ]],
-  ["Moving, Lifting & Hauling", [
-    ["Loading & Unloading", ["Load a truck", "Unload a truck", "Carry furniture", "Stairs & heavy items"]],
-    ["Truck & Van Hauling", ["Small furniture delivery", "Appliance pick-up & delivery", "Haul to the dump", "Donation drop-off", "Marketplace item pick-up"]],
-    ["Junk Removal", ["Garage or basement cleanout", "Yard waste haul-away", "Old furniture removal", "Appliance removal"]],
-    ["Heavy Lifting & Rearranging", ["Rearrange furniture", "Move items between rooms", "Move into storage"]],
-    ["Packing & Unpacking", ["Pack boxes", "Wrap fragile items", "Label & organize boxes", "Unpack & set up rooms"]],
+  ["c04", "Moving, Lifting & Hauling", [
+    ["06", "Moving Assistance", ["01 Apartment moving", "02 House moving", "03 Office moving", "04 Single-item moving", "05 Student moving", "06 Storage unit moving"]],
+    ["07", "Lifting & Loading", ["01 Furniture lifting", "02 Couch moving", "03 Mattress moving", "04 Appliance moving", "05 Loading trucks", "06 Unloading trucks", "07 Moving boxes"]],
+    ["05", "Packing & Unpacking", ["05 Packing boxes", "06 Unpacking boxes", "07 Wrapping furniture", "08 Labeling boxes", "09 Organizing moving supplies"]],
+    ["08", "Delivery & Transportation", ["01 Furniture delivery", "02 Marketplace purchase pickup", "03 Large-item delivery", "04 Retail store pickup", "05 Construction materials delivery"]],
+    ["03", "Junk Removal", ["05 Furniture disposal", "06 Appliance disposal", "07 Mattress disposal", "08 Cardboard removal", "09 Garage junk removal", "10 Donation transport", "11 Yard waste removal"]],
   ]],
-  ["Errands, Shopping & Local Delivery", [
-    ["Grocery & Shopping", ["Grocery shopping", "Gift shopping", "Store pick-ups", "Returns & exchanges", "Specialty store runs"]],
-    ["Local Delivery", ["Parcel drop-off", "Takeout & food delivery", "Post office runs", "Forgotten items delivery", "Document courier"]],
-    ["Waiting & Standing In", ["Wait in line", "Hold a place for an event", "Wait for a delivery or repair visit"]],
-    ["Household Errands", ["Dry cleaning drop-off & pick-up", "Pet food pick-up", "Key hand-off", "Mail & package collection"]],
-    ["Event Errands", ["Party supplies pick-up", "Flowers & decor pick-up", "Cake & catering pick-up"]],
+  ["c05", "Errands, Shopping & Local Delivery", [
+    ["01", "Grocery & Shopping", ["01 Grocery shopping", "06 Grocery pickup", "07 Convenience store pickup", "08 Household supplies shopping", "09 Personal shopping"]],
+    ["06", "Pickup & Drop-off", ["01 Prescription pickup", "02 Parcel pickup", "03 Parcel drop-off", "04 Document delivery", "05 Dry-cleaning pickup", "06 Laundry drop-off", "07 Store returns"]],
+    ["07", "Food & Gifts", ["01 Restaurant food pickup", "02 Coffee pickup", "03 Bakery pickup", "04 Gift delivery", "05 Flower delivery", "06 Party supplies pickup"]],
+    ["08", "Administrative Errands", ["01 Post office visit", "02 Library book returns", "03 Waiting in line", "04 Document submission", "05 Key drop-off", "06 Printing pickup"]],
+    ["09", "Local Courier", ["01 Same-day delivery", "02 Small package delivery", "03 Business courier", "04 Forgotten-item delivery", "05 Pet supply delivery"]],
   ]],
-  ["Lawn, Garden & Landscaping", [
-    ["Lawn Care", ["Mowing", "Edging & trimming", "Leaf raking", "Fertilizing", "Lawn clean-up"]],
-    ["Garden Care", ["Weeding", "Planting flowers & shrubs", "Mulching", "Vegetable garden set-up", "Watering while away"]],
-    ["Trimming & Pruning", ["Hedge trimming", "Shrub pruning", "Low tree limb pruning", "Vine trimming"]],
-    ["Seasonal Yard Work", ["Spring clean-up", "Fall clean-up", "Winterizing garden beds"]],
-    ["Landscaping Projects", ["Patio & path edging", "Garden bed building", "Rock & gravel spreading", "Sod laying"]],
+  ["c06", "Lawn, Garden & Landscaping", [
+    ["01", "Lawn Care", ["06 Lawn mowing", "07 Lawn edging", "08 Weed removal", "09 Grass trimming", "10 Lawn watering", "11 Lawn fertilization"]],
+    ["06", "Gardening", ["01 Flower planting", "02 Vegetable planting", "03 Garden weeding", "04 Mulching", "05 Soil preparation", "06 Plant repotting", "07 Plant watering"]],
+    ["07", "Trees & Shrubs", ["01 Hedge trimming", "02 Shrub pruning", "03 Small branch cleanup", "04 Tree trimming", "05 Tree removal"]],
+    ["08", "Yard Cleanup", ["01 Leaf raking", "02 Leaf removal", "03 Branch pickup", "04 Garden debris removal", "05 Seasonal yard cleanup"]],
+    ["09", "Outdoor Surface Care", ["01 Patio cleaning", "02 Driveway cleaning", "03 Deck cleaning", "04 Pressure washing", "05 Gutter cleaning"]],
   ]],
-  ["Snow, Ice & Seasonal Outdoor", [
-    ["Snow Removal", ["Shoveling driveways", "Shoveling walkways & steps", "Clearing car windows", "Snow blowing", "Clearing around mailboxes"]],
-    ["Ice Management", ["Salting & de-icing", "Sanding walkways", "Chipping ice"]],
-    ["Seasonal Setup & Takedown", ["Holiday lights install & removal", "Outdoor furniture storage", "Patio set-up for summer", "Storm panels & screens"]],
-    ["Seasonal Cleanup", ["Leaf removal", "Pressure washing patios & walks", "Deck surface cleaning", "Gutter cleaning (ground level)"]],
-    ["Winter Prep", ["Cover outdoor items", "Stack firewood", "Prepare storage space"]],
+  ["c07", "Snow, Ice & Seasonal Outdoor", [
+    ["01", "Snow Removal", ["06 Driveway shoveling", "07 Sidewalk shoveling", "08 Walkway clearing", "09 Snowblower service", "10 Vehicle snow clearing"]],
+    ["02", "Ice Management", ["04 Sidewalk salting", "05 Driveway de-icing", "06 Ice chipping", "07 Entryway safety clearing"]],
+    ["04", "Seasonal Cleanup", ["05 Spring cleanup", "06 Fall cleanup", "07 Storm debris removal", "08 Winter yard preparation"]],
+    ["06", "Holiday Exterior", ["01 Christmas lights installation", "02 Holiday lights removal", "03 Outdoor decoration setup", "04 Decoration removal"]],
   ]],
-  ["Pet Care & Animal Services", [
-    ["Dog Walking", ["Daily walks", "Group walks", "Puppy visits", "Hikes with dogs"]],
-    ["Pet Sitting", ["In-home pet sitting", "Overnight stays", "Drop-in visits", "Feeding & fresh water"]],
-    ["Basic Pet Grooming", ["Bathing", "Brushing", "Nail trimming", "Ear & eye wipe-down"]],
-    ["Basic Pet Training", ["Basic obedience", "Leash training", "Puppy socialization", "Crate training"]],
-    ["Pet Transport & Errands", ["Pet taxi", "Vet drop-off & pick-up (transport only)", "Pet supply pick-up"]],
-    ["Pet Home Care", ["Litter box & cage cleaning", "Basic aquarium upkeep", "Pet waste pick-up in the yard"]],
+  ["c08", "Pet Care & Animal Services", [
+    ["01", "Dog Walking", ["05 15-minute walk", "06 30-minute walk", "07 60-minute walk", "08 Group walking", "09 Puppy walking", "10 Senior dog walking"]],
+    ["02", "Pet Sitting", ["05 Dog sitting", "06 Cat sitting", "07 Bird sitting", "08 Rabbit sitting", "09 Small animal sitting", "10 House sitting with pets", "11 Overnight pet sitting"]],
+    ["07", "Pet Visits", ["01 Drop-in visits", "02 Pet feeding", "03 Water refill", "04 Puppy potty breaks", "05 Pet companionship"]],
+    ["08", "Pet Boarding & Daycare", ["01 Dog boarding", "02 Cat boarding", "03 Doggy daycare", "04 Puppy daycare", "05 In-home pet daycare"], "regulated"],
+    ["09", "Pet Grooming", ["01 Dog bathing", "02 Pet brushing", "03 Nail trimming", "04 Coat grooming", "05 Ear cleaning", "06 Pet waste cleanup", "07 Litter box cleaning"]],
+    ["10", "Pet Transport", ["01 Vet appointment transport", "02 Groomer transport", "03 Pet pickup", "04 Pet drop-off", "05 Pet supply pickup"], "regulated"],
+    ["11", "Pet Training & Specialized Care", ["01 Basic obedience", "02 Puppy training", "03 Leash training", "04 Behavior training", "05 Senior pet assistance", "06 Aquarium care", "07 Lost pet search help"]],
   ]],
-  // Excludes babysitting, nanny and any other specialized childcare (spec section 12).
-  ["Childcare & Family Assistance", [
-    ["Household Help for Families", ["Family meal prep", "Laundry & folding", "Kids' room organizing", "Toy & clothing sorting"]],
-    ["Baby & Child Gear Help", ["Assemble cribs & gear", "Nursery set-up", "Baby-proofing hardware (gates, outlet covers)", "Stroller & gear cleaning"]],
-    ["Kids' Event Helpers", ["Party set-up & cleanup", "Party games & activities", "Balloons & decor", "Craft station help"]],
-    ["Family Errands", ["School supply shopping", "Hand-me-down pick-ups", "Packing lunches & snacks", "Gift wrapping"]],
+  ["c09", "Childcare & Family Assistance", [
+    ["05", "Babysitting", ["01 Occasional babysitting", "02 Date-night babysitting", "03 Weekend babysitting", "04 After-school supervision", "05 Mother's helper"], "regulated"],
+    ["06", "Child Transportation", ["01 School pickup", "02 Activity drop-off", "03 Supervised child escort"], "regulated"],
+    ["07", "Family Support", ["01 Homework supervision", "02 Children's activity assistance", "03 Toy organization", "04 Baby supplies errands"], "regulated"],
   ]],
-  // Excludes senior personal care, healthcare and caregiving (spec section 12): companionship and
-  // household help only.
-  ["Senior & Adult Assistance", [
-    ["Friendly Companionship (Non-medical)", ["Friendly visits", "Conversation & games", "Walks together", "Reading aloud", "Help with hobbies"]],
-    ["Household Help for Adults", ["Light housekeeping", "Laundry", "Meal prep & cooking", "Grocery & errand runs", "Decluttering"]],
-    ["Tech Help for Adults", ["Phone set-up", "Video call set-up", "Email & app help", "TV & streaming set-up"]],
-    ["Outings (Non-medical)", ["Shopping trips together", "Community event outings", "Accompany on walks"]],
-    ["Paper & Mail Organizing", ["Sort mail", "File & organize papers", "Binder & label set-up"]],
+  ["c11", "Personal Assistance & Home Organization", [
+    ["06", "Home Organization", ["01 Closet organization", "02 Pantry organization", "03 Kitchen organization", "04 Garage organization", "05 Storage organization", "06 Decluttering"]],
+    ["07", "Personal Errands", ["01 Appointment scheduling", "02 Waiting for deliveries", "03 Queue waiting", "04 Gift shopping", "05 Personal shopping", "06 Key exchange"]],
+    ["08", "Meal Assistance", ["01 Meal preparation", "02 Basic cooking", "03 Ingredient preparation", "04 Meal packing", "05 Kitchen cleanup"]],
+    ["09", "Personal Administration", ["01 Paperwork sorting", "02 Document filing", "03 Mail sorting", "04 Calendar organization", "05 Travel booking assistance"]],
+    ["10", "House Sitting", ["01 Vacation home checks", "02 Mail collection", "03 Plant watering", "04 Property walkthrough", "05 Key handoff"]],
   ]],
-  ["Personal Assistance & Home Organization", [
-    ["Home Organizing", ["Closet organizing", "Pantry & kitchen organizing", "Garage organizing", "Decluttering", "Labeling systems"]],
-    ["Personal Assistant Tasks", ["Calendar & scheduling help", "Phone calls & bookings", "Online research", "Reminders & follow-ups"]],
-    ["Wardrobe & Packing", ["Closet clean-outs", "Seasonal wardrobe swaps", "Pack for a trip", "Unpack & put away"]],
-    ["Digital Organizing", ["Photo organizing", "File & folder clean-up", "Inbox clean-up", "Backup help"]],
-    ["Sorting & Selling Help", ["List items for sale", "Photograph items", "Donation drop-offs", "Garage-sale set-up"]],
+  ["c12", "Technology & Electronics", [
+    ["01", "Computer Assistance", ["07 Computer setup", "08 Laptop setup", "09 Software installation", "10 Operating system troubleshooting", "11 Data transfer", "12 Printer setup"]],
+    ["02", "Mobile Devices", ["07 Phone setup", "08 Tablet setup", "09 App installation", "10 Account setup", "11 Phone data transfer", "12 Basic phone training"]],
+    ["03", "Internet & Networking", ["06 Wi-Fi setup", "07 Router installation", "08 Wi-Fi troubleshooting", "09 Mesh network setup", "10 Internet device connection"]],
+    ["07", "Entertainment Electronics", ["01 Smart TV setup", "02 Streaming device setup", "03 Home theater setup", "04 Gaming console setup", "05 Speaker setup"]],
+    ["04", "Smart Home", ["06 Smart doorbell setup", "07 Smart light setup", "08 Smart thermostat setup", "09 Voice assistant setup", "10 Smart camera setup"]],
+    ["08", "Digital Assistance", ["01 Document scanning", "02 File organization", "03 Cloud storage setup", "04 Email setup", "05 Spreadsheet assistance"]],
+    ["05", "App & Software Testing", ["01 User Experience & Usability Testing", "02 Mobile App Testing (iOS / Android)", "03 Website & Web App Testing", "04 Functional Software Testing", "05 Bug Testing & Verification", "06 Game Testing", "07 AI Software Testing", "09 Performance & Compatibility Testing", "10 Security & Privacy Testing", "11 Automation & API Testing", "08 Beta & Product Research Testing"]],
   ]],
-  ["Technology & Electronics", [
-    ["Computer Assistance", ["Computer set-up", "Software installation & updates", "Basic virus & malware clean-up", "Printer set-up", "Data transfer to a new computer", "File backup"]],
-    ["Mobile Devices", ["Phone & tablet set-up", "App Setup", "Data transfer between phones", "Screen protector & case fitting", "Photo & contact backup", "Settings & notification help"]],
-    ["Internet & Networking", ["Wi-Fi set-up", "Router placement & set-up", "Extender & mesh set-up", "Streaming device set-up", "Basic network troubleshooting"]],
-    ["Smart Home", ["Smart speaker set-up", "Smart bulb & plug set-up", "Video doorbell (battery or plug-in)", "Smart lock (battery) set-up", "Home hub & app set-up"]],
-    ["App & Software Testing", ["User Experience & Usability Testing", "Mobile App Testing (iOS / Android)", "Website & Web App Testing", "Functional Software Testing", "Bug Testing & Verification", "Game Testing", "AI Software Testing", "Beta & Product Research Testing"]],
-    ["TV, Audio & Home Theater", ["TV set-up", "Soundbar & speaker set-up", "Cable management", "Game console set-up", "Remote programming"]],
+  ["c13", "Tutoring, Teaching & Coaching", [
+    ["01", "Academic Tutoring", ["07 Math tutoring", "08 Science tutoring", "09 English tutoring", "10 Reading help", "04 Homework help", "11 Test preparation"]],
+    ["07", "Language Learning", ["01 English lessons", "02 French lessons", "03 Spanish lessons", "04 Other language lessons", "05 Conversation practice"]],
+    ["05", "Technology Lessons", ["01 Computer basics", "05 Smartphone lessons", "06 Spreadsheet lessons", "07 Coding lessons", "08 Digital literacy"]],
+    ["08", "Music & Arts", ["01 Piano lessons", "02 Guitar lessons", "03 Singing lessons", "04 Drawing lessons", "05 Painting lessons"]],
+    ["09", "Sports & Dance", ["01 Volleyball coaching", "02 Soccer coaching", "03 Tennis coaching", "04 Dance lessons", "05 Yoga instruction", "06 Fitness coaching"]],
+    ["10", "Career Coaching", ["01 Resume review", "02 Interview preparation", "03 Job search assistance", "04 Public speaking practice"]],
   ]],
-  ["Tutoring, Teaching & Coaching", [
-    ["Academic Tutoring", ["Math", "Reading & writing", "Science", "Homework help", "Test practice", "Study skills"]],
-    ["Language Tutoring", ["Conversation practice", "English as a second language", "Spanish", "French", "Other language practice"]],
-    ["Music & Arts Lessons", ["Guitar", "Piano & keyboard", "Singing", "Drawing & painting", "Crafts & hobby skills"]],
-    ["Skills Coaching", ["Public speaking practice", "Resume & interview practice", "Sewing & knitting", "Chess & board games"]],
-    ["Technology Lessons", ["Computer basics", "Smartphone basics", "Coding basics", "Online safety basics"]],
-    ["Casual Sports Coaching", ["Soccer basics", "Basketball basics", "Running basics", "Tennis & racquet basics"]],
+  ["c14", "Events, Parties & Entertainment", [
+    ["06", "Event Setup", ["01 Table setup", "02 Chair setup", "03 Decoration setup", "04 Balloon decoration", "05 Lighting setup", "06 Equipment setup"]],
+    ["07", "Event Support", ["01 Event assistant", "02 Guest check-in", "03 Serving assistance", "04 Party coordination", "05 Ticket checking"]],
+    ["08", "Event Cleanup", ["01 Party cleanup", "02 Venue cleanup", "03 Decoration removal", "04 Furniture breakdown", "05 Trash removal"]],
+    ["09", "Creative Event Services", ["01 Event photography", "02 Videography", "03 DJ services", "04 Face painting", "05 Photo booth assistance", "06 Invitation design"]],
+    ["10", "Special Events", ["01 Birthday party assistance", "02 Wedding assistance", "03 Baby shower setup", "04 Corporate event support", "05 Holiday party support"]],
   ]],
-  ["Events, Parties & Entertainment", [
-    ["Party Set-up & Cleanup", ["Table & chair set-up", "Decorations", "Balloons", "Cleanup & takedown"]],
-    ["Event Staffing", ["Greeter", "Coat check", "Registration table", "Guest & parking direction"]],
-    ["Entertainment", ["DJ & playlist", "Party games & activities", "Face painting", "Karaoke host", "Photo booth attendant"]],
-    ["Serving & Refreshments", ["Serving & clearing", "Dish washing at events", "Non-alcoholic drink station"]],
-    ["Event Planning Help", ["Guest list & RSVP tracking", "Vendor errands", "Day-of coordination", "Gift & favor assembly"]],
+  ["c15", "Automotive & Bicycle Services", [
+    ["06", "Car Cleaning", ["01 Exterior washing", "02 Interior vacuuming", "03 Interior detailing", "04 Window cleaning", "05 Seat cleaning"]],
+    ["07", "Basic Vehicle Assistance", ["01 Tire inflation", "02 Battery jump-start", "03 Windshield washer refill", "04 Vehicle pickup", "05 Vehicle drop-off"]],
+    ["08", "Vehicle Maintenance", ["01 Oil change", "02 Tire change", "03 Battery replacement", "04 Brake service", "05 Vehicle diagnostics"]],
+    ["03", "Bicycle Services", ["05 Bike assembly", "06 Bike cleaning", "02 Flat tire repair", "07 Chain lubrication", "08 Brake adjustment", "09 Bike tune-up"]],
+    ["09", "Vehicle Transport", ["01 Airport rides", "02 Local rides", "03 Vehicle delivery", "04 Auto parts pickup"], "regulated"],
   ]],
-  ["Automotive & Bicycle Services", [
-    ["Car Care & Cleaning", ["Hand wash", "Interior detailing", "Vacuum & wipe-down", "Wax & polish", "Wheel & tire cleaning"]],
-    ["Basic Car Help", ["Jump-start", "Change a flat tire", "Top up washer fluid", "Replace wiper blades", "Replace a headlight bulb", "Check tire pressure"]],
-    ["Bicycle Services", ["Basic tune-up", "Flat tire repair", "Chain cleaning & lube", "Brake & gear adjustment", "Bike assembly"]],
-    ["Vehicle Errands", ["Fuel run", "Drop off for service", "Pick up from service", "Drive to the car wash"]],
-    ["Seasonal Vehicle Prep", ["Swap seasonal tires", "Clear snow & ice", "Winter emergency kit", "Summer emergency kit"]],
+  ["c16", "Plumbing, Electrical & HVAC", [
+    ["07", "Plumbing", ["01 Faucet repair", "02 Sink repair", "03 Drain cleaning", "04 Toilet repair", "05 Pipe repair", "06 Water heater service", "07 Fixture installation"], "regulated"],
+    ["08", "Electrical", ["01 Light fixture installation", "02 Outlet repair", "03 Switch replacement", "04 Ceiling fan installation", "05 Electrical troubleshooting", "06 Wiring"], "regulated"],
+    ["09", "Heating & Cooling", ["01 Air conditioner servicing", "02 Furnace servicing", "03 Thermostat installation", "04 Vent cleaning", "05 HVAC inspection"], "regulated"],
+    ["10", "Appliance Services", ["01 Washing machine repair", "02 Dryer repair", "03 Dishwasher repair", "04 Refrigerator repair", "05 Oven repair", "06 Appliance installation"]],
+    ["11", "Specialized Mechanical", ["01 Gas line services", "02 Boiler repair", "03 Water filtration installation", "04 Dryer vent cleaning"], "regulated"],
   ]],
-  ["Plumbing, Electrical & HVAC", [
-    ["Minor Plumbing Fixes", ["Unclog a sink or toilet", "Replace a faucet or showerhead", "Fix a running toilet", "Replace washers & aerators", "Re-caulk seals"]],
-    ["Minor Electrical Swaps", ["Switch plates & outlet covers", "Light bulbs", "Plug-in lighting", "Smoke & CO detector batteries"]],
-    ["HVAC Upkeep", ["Change filters", "Clean vents & registers", "Window A/C install", "Thermostat batteries"]],
-    ["Licensed Plumbing Work", ["Water heaters", "Pipe repair & replacement", "Hard-piped fixture installation", "Drain & sewer work"], "regulated"],
-    ["Licensed Electrical Work", ["Panels & rewiring", "New outlets & circuits", "Fixture hard-wiring", "Ceiling fan wiring"], "regulated"],
-    ["HVAC Installation & Repair", ["Furnaces & boilers", "Air conditioning", "Ductwork", "Gas line connections"], "regulated"],
+  ["c17", "Construction, Renovation & Skilled Trades", [
+    ["07", "Flooring", ["01 Laminate installation", "02 Vinyl installation", "03 Tile installation", "04 Hardwood flooring", "05 Floor repair"]],
+    ["08", "Roofing & Exterior", ["01 Roof repair", "02 Gutter installation", "03 Siding repair", "04 Window installation", "05 Door installation"], "regulated"],
+    ["09", "Construction", ["01 Framing", "02 Drywall installation", "03 Demolition", "04 Masonry", "05 Concrete work", "06 Deck construction", "07 Fence construction"], "regulated"],
+    ["10", "Renovation", ["01 Bathroom renovation", "02 Kitchen renovation", "03 Basement finishing", "04 Interior remodeling"], "regulated"],
+    ["11", "Specialized Property Services", ["01 Locksmith", "02 Garage door repair", "03 Pest control", "04 Home inspection", "05 Pool maintenance", "06 Security system installation"], "regulated"],
   ]],
-  ["Construction, Renovation & Skilled Trades", [
-    ["Drywall & Plaster", ["Patch & repair", "Taping & mudding", "Sanding", "Texture matching"]],
-    ["Larger Painting Jobs", ["Whole-room painting", "Exterior painting (ground level)", "Cabinet painting", "Wallpaper hanging", "Staining decks & fences"]],
-    ["Flooring & Tiling", ["Tile installation", "Laminate & vinyl plank install", "Carpet removal", "Grout & caulk repair"]],
-    ["Carpentry & Woodwork", ["Trim & molding", "Shelving & built-ins", "Door installation", "Deck & fence repair", "Custom furniture builds"]],
-    ["Small Demolition & Prep", ["Small demolition", "Debris haul-out", "Floor & wall prep", "Site clean-up"]],
-    ["Structural & Roofing Work", ["Framing", "Roofing", "Foundation & masonry", "Window & door openings"], "regulated"],
+  ["c18", "Beauty, Wellness & Fitness", [
+    ["06", "Hair Services", ["01 Haircut", "02 Hair styling", "03 Blowout", "04 Hair coloring", "05 Braiding"]],
+    ["07", "Beauty Services", ["01 Makeup", "02 Manicure", "03 Pedicure", "04 Nail art", "05 Skincare consultation"], "regulated"],
+    ["08", "Wellness", ["01 Massage", "02 Yoga", "03 Meditation coaching", "04 Stretching instruction"], "regulated"],
+    ["09", "Fitness", ["01 Personal training", "02 Strength coaching", "03 Running coaching", "04 Sports conditioning"]],
+    ["10", "Fashion & Styling", ["01 Wardrobe consultation", "02 Personal styling", "03 Clothing alterations", "04 Makeup lessons"]],
   ]],
-  // Excludes medical care and licensed therapy (spec section 12).
-  ["Beauty, Wellness & Fitness", [
-    ["Personal Training & Fitness", ["Workout planning", "Walking & running partner", "Strength training basics", "Stretching & mobility basics", "Outdoor boot camp"]],
-    ["Group Fitness Instruction", ["Yoga", "Pilates", "Dance fitness", "Meditation & breathing practice"]],
-    ["Makeup & Styling", ["Event makeup", "Hair styling for events", "Wardrobe styling", "Personal shopping"]],
-    ["Basic Nail & Beauty", ["Manicure", "Pedicure", "Nail art"], "regulated"],
-    ["Wellness Coaching (Non-medical)", ["Habit coaching", "Goal setting", "Accountability partner", "Meal planning ideas"]],
+  ["c19", "Business, Office & Administrative", [
+    ["06", "Administrative Support", ["01 Data entry", "02 Document scanning", "03 File organization", "04 Scheduling", "05 Virtual assistance", "06 Spreadsheet formatting"]],
+    ["07", "Bookkeeping & Office Accounts", ["01 Bookkeeping", "02 Invoice processing", "03 Expense tracking", "04 Payroll administration"]],
+    ["08", "Marketing & Sales", ["01 Social media management", "02 SEO assistance", "03 Marketing research", "04 Content planning", "05 Lead generation"]],
+    ["09", "Design & Creative", ["01 Graphic design", "02 Logo design", "03 Presentation design", "04 Photo editing", "05 Video editing"]],
+    ["10", "Writing & Language", ["01 Copywriting", "02 Proofreading", "03 Translation", "04 Resume writing", "05 Transcription"]],
+    ["11", "Web & Software", ["01 Website updates", "02 Website design", "03 App development", "04 Software troubleshooting", "05 Technical support"]],
+    ["12", "Office Operations", ["01 Office furniture assembly", "02 Office moving", "03 Office cleaning", "04 Inventory counting", "05 Document delivery"]],
   ]],
-  // Excludes professional legal and financial advisory (spec section 12).
-  ["Business, Office & Administrative", [
-    ["App Data Entry", ["Mobile app data entry", "Web form data entry", "Spreadsheet entry", "Survey data entry", "Data clean-up"]],
-    ["General Admin Help", ["Scheduling & calendars", "Email & inbox management", "Document formatting", "Filing & scanning", "Mail merge & labels"]],
-    ["Research & Content Help", ["Online research", "Product & price comparison", "Proofreading", "Audio transcription", "Slide formatting"]],
-    ["Customer & Office Support", ["Phone answering", "Order entry", "Appointment reminders", "Inventory counts"]],
-    ["Small Business Help", ["Social media posting", "Flyers & posters", "Basic photo editing", "Website content updates", "Packing & shipping orders"]],
+  ["c20", "Photography, Video & Creative Arts", [
+    ["01", "Photography", ["06 Portrait photography", "07 Headshots", "08 Product photography", "09 Real estate photography", "10 Event photography", "11 Pet photography"]],
+    ["06", "Video Services", ["01 Event videography", "02 Video editing", "03 Short-form video creation", "04 Product videos", "05 Social media videos"]],
+    ["07", "Art & Crafts", ["01 Custom artwork", "02 Craft assistance", "03 Sewing", "04 Embroidery", "05 Costume making", "06 Gift wrapping"]],
+    ["08", "Design", ["01 Invitation design", "02 Poster design", "03 Flyer design", "04 Digital illustration", "05 Photo retouching"]],
   ]],
-  ["Photography, Video & Creative Arts", [
-    ["Photography", ["Portraits", "Event photos", "Product photos", "Pet photos", "Family photos"]],
-    ["Video", ["Event filming", "Video editing", "Short social videos", "Slideshows & montages", "Interview recording"]],
-    ["Graphic Design & Illustration", ["Simple logo design", "Flyers & invitations", "Custom illustration", "Social media graphics"]],
-    ["Music & Audio", ["Podcast editing", "Playlist creation", "Voice-over", "Live background music"]],
-    ["Crafts & Handmade", ["Custom gifts", "Basic sewing & alterations", "Knitting & crochet", "Furniture upcycling"]],
-  ]],
-  // Excludes real-estate brokerage and professional property management advice.
-  ["Travel, Vacation & Property Management", [
-    ["House & Plant Sitting", ["Home check-ins", "Mail & package collection", "Plant watering", "Lights & blinds routine", "Trash bin handling"]],
-    ["Vacation Rental Turnover", ["Turnover cleaning", "Linen change & laundry", "Restock supplies", "Guest key hand-off", "Photo check-in report"]],
-    ["Property Watch & Checks", ["Seasonal property checks", "Storm damage walk-around (report only)", "Snow & yard checks", "Vacant property walk-through"]],
-    ["Travel Help", ["Pack & unpack", "Airport drop-off", "Itinerary research", "Luggage handling"]],
-  ]],
-  ["Agricultural, Rural & Recreational Services", [
-    ["Farm & Ranch Help", ["Animal feeding", "Barn cleaning", "Fence repair", "Hay & bale moving", "Egg collection"]],
-    ["Garden & Orchard Work", ["Harvesting", "Fruit picking", "Low orchard pruning", "Composting", "Greenhouse help"]],
-    ["Land & Property Care", ["Brush clearing", "Trail clearing", "Firewood splitting & stacking", "Mowing large lots", "Pond & ditch clean-up"]],
-    ["Outdoor Recreation Help", ["Camp set-up", "Boat launch & dock help", "Fishing gear prep", "Hiking buddy", "Gear cleaning"]],
-    ["Pesticide & Chemical Application", ["Crop spraying", "Weed-killer application", "Pest control"], "regulated"],
-  ]],
-  ["Cooking, Baking & Food Services", [
-    ["Home Cooking", ["Family dinners", "Weekly meal prep", "Cooking for one", "Batch cooking & freezing"]],
-    ["Baking", ["Cakes & cupcakes", "Bread", "Cookies & treats", "Pies", "Custom birthday cakes"]],
-    ["Cooking Lessons", ["Basic cooking skills", "Baking basics", "Kids' cooking class", "Holiday dishes"]],
-    ["Party Food Help", ["Appetizer platters", "Party food prep", "Kitchen helper", "Serving & plating", "Kitchen clean-up"]],
-    ["Event Catering", ["Catered meals", "Buffet service", "Food sales"], "regulated"],
+  ["c21", "Travel, Vacation & Property Management", [
+    ["05", "Vacation Home Care", ["01 Property checks", "02 Mail collection", "03 Plant watering", "04 Security walkthrough", "05 Key exchange"]],
+    ["06", "Rental Property Support", ["01 Guest check-in", "02 Guest check-out", "03 Rental cleaning", "04 Linen change", "05 Supply restocking"]],
+    ["07", "Travel Assistance", ["01 Airport transportation", "02 Luggage assistance", "03 Travel planning", "04 Packing assistance"], "regulated"],
+    ["08", "Property Maintenance", ["01 Minor repairs", "02 Seasonal inspections", "03 Yard checks", "04 Snow removal coordination"]],
   ]],
 ];
 
-const pad = (n: number) => String(n).padStart(2, "0");
-
-export const FULL_CATALOG: CatalogCategory[] = RAW.map(([name, services], ci) => {
-  const categoryId = `c${pad(ci + 1)}`;
-  return {
-    id: categoryId,
-    name,
-    services: services.map(([serviceName, subs, flag], si) => {
-      const serviceId = `${categoryId}s${pad(si + 1)}`;
-      return {
-        id: serviceId,
-        name: serviceName,
-        regulated: flag === "regulated",
-        subservices: subs.map((subName, ui) => ({ id: `${serviceId}u${pad(ui + 1)}`, name: subName })),
-      };
-    }),
-  };
-});
+// What members can select, search and be matched on.
+export const CATALOG: CatalogCategory[] = RAW.map(([categoryId, name, services]) => ({
+  id: categoryId,
+  name,
+  services: services.map(([serviceNumber, serviceName, subs, flag]) => {
+    const serviceId = `${categoryId}s${serviceNumber}`;
+    return {
+      id: serviceId,
+      name: serviceName,
+      regulated: flag === "regulated",
+      subservices: subs.map((entry) => ({ id: `${serviceId}u${entry.slice(0, 2)}`, name: entry.slice(3) })),
+    };
+  }),
+}));
 
 // Retired by ESG-DEF-015: Senior & Adult Assistance, Agricultural / Rural & Recreational, Cooking / Baking & Food.
-// Ids are positional and never reused, so they stay here as a record even though nothing can select them.
+// Their ids are never reused.
 export const RETIRED_CATEGORY_IDS: readonly string[] = ["c10", "c22", "c23"];
-
-// What members can select, search and be matched on: the active categories only.
-export const CATALOG: CatalogCategory[] = FULL_CATALOG.filter((category) => !RETIRED_CATEGORY_IDS.includes(category.id));
 
 // Lookups by id, built once.
 export const CATEGORY_BY_ID = new Map(CATALOG.map((category) => [category.id, category]));
