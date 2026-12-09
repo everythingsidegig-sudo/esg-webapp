@@ -3,26 +3,18 @@
 import Link from "next/link";
 import AuthGuard from "@/components/AuthGuard";
 import LogoutButton from "@/components/LogoutButton";
-import OptionSheet from "@/components/OptionSheet";
-import { CategoryList } from "@/components/CategoryList";
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { createClient } from "@/lib/supabase/client";
 import { approximateCoordinates, friendlyError } from "@/lib/journey";
-import { LOCATION_KEY, reverseGeocodeGeneralArea, clearGeneralAreaState } from "@/lib/location";
+import { LOCATION_KEY, reverseGeocodeGeneralArea } from "@/lib/location";
 import { resolveAreaQuery } from "@/lib/area-lookup";
 import { postcodeCandidates } from "@/lib/zip-location";
 import type { AreaMatch } from "@/lib/area-search";
-import { SPECIALIZATION_PROMPTS } from "@/lib/services";
-import { loadTagCatalog, MAX_PROFILE_TAGS } from "@/lib/tags";
 import { formatMoney } from "@/lib/money";
-import { otherTextsChanged, profileUpdate } from "@/lib/profile-save";
-import type { Profile as ProfileRow, Tag } from "@/lib/database.types";
+import type { Profile as ProfileRow } from "@/lib/database.types";
 import Icon from "@/components/Icon";
 import SavedServices from "@/components/SavedServices";
-
-const ALL_SKILLS = "*";
 
 function ProfileInner() {
   const { profile } = useAuth();
@@ -32,82 +24,11 @@ function ProfileInner() {
 
 function ProfileEditor({ profile }: { profile: ProfileRow }) {
   const supabase = createClient();
-  const router = useRouter();
-  const { user, refreshProfile } = useAuth();
-  const [skills, setSkills] = useState(profile.skills);
-  const [services, setServices] = useState(profile.services);
-  const [skillsOtherText, setSkillsOtherText] = useState(profile.skills_other_text ?? "");
-  const [servicesOtherText, setServicesOtherText] = useState(profile.services_other_text ?? "");
+  const { refreshProfile } = useAuth();
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
-
-  // Specializations are edited inline under each selected skill below, and
-  // saved as part of the one Save action. The catalog and the caller's
-  // existing selections load once; until they do, saving the profile skips
-  // syncing specializations rather than risk overwriting real selections
-  // with an empty draft.
-  const [tagCatalog, setTagCatalog] = useState<Record<string, Tag[]>>({});
-  const [specializationTags, setSpecializationTags] = useState<Record<string, string[]>>({});
-  const [savedSpecializations, setSavedSpecializations] = useState<Record<string, string[]>>({});
-  const [helperDataLoaded, setHelperDataLoaded] = useState(false);
-
-  // "Update profile" is only actionable once something differs from what's saved.
-  // Username is fixed after account creation (ESG-AUTH-002 v0.5) and isn't editable here.
-  const sameItems = (a: string[], b: string[]) => a.length === b.length && a.every((item) => b.includes(item));
-  // OTHER text only counts while OTHER is selected, so text left over from an unticked OTHER is not a change.
-  const otherChanged = otherTextsChanged({ skills, services, skillsOtherText, servicesOtherText }, profile);
-  const dirty = !sameItems(skills, profile.skills)
-    || !sameItems(services, profile.services)
-    || otherChanged.skills
-    || otherChanged.services
-    || (helperDataLoaded && skills.some((category) => !sameItems(specializationTags[category] ?? [], savedSpecializations[category] ?? [])));
-
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      loadTagCatalog(supabase),
-      supabase.from("profile_tags").select("tag:tags(id,name,service_type)").eq("profile_id", profile.id),
-    ]).then(([catalogResult, { data }]) => {
-      if (!active) return;
-      setTagCatalog(catalogResult);
-      const byCategory: Record<string, string[]> = {};
-      for (const row of (data ?? []) as unknown as { tag: { id: string; service_type: string } }[]) {
-        (byCategory[row.tag.service_type] ??= []).push(row.tag.id);
-      }
-      setSpecializationTags(byCategory);
-      setSavedSpecializations(byCategory);
-      setHelperDataLoaded(true);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [supabase, profile.id]);
-
-  // Specializations for every selected skill live in one place: removable
-  // chips for what's chosen, and a bottom sheet (large rows, easy on phones)
-  // to add more.
-  // The sheet opens for one skill when it's newly selected, or for all selected
-  // skills (grouped) from the "+ Add" pill.
-  const [sheetScope, setSheetScope] = useState<string | null>(null);
-  const specializationSkills = skills.filter((skill) => (tagCatalog[skill]?.length ?? 0) > 0);
-  const sheetSkills = sheetScope === ALL_SKILLS ? specializationSkills : specializationSkills.filter((skill) => skill === sheetScope);
-  function handleSkillsChange(next: string[]) {
-    const added = next.filter((item) => !skills.includes(item)).filter((item) => (tagCatalog[item]?.length ?? 0) > 0);
-    setSkills(next);
-    if (added.length === 1) setSheetScope(added[0]);
-    else if (added.length > 1) setSheetScope(ALL_SKILLS);
-  }
-  const chosenSpecializations = specializationSkills.flatMap((skill) =>
-    (tagCatalog[skill] ?? []).filter((tag) => (specializationTags[skill] ?? []).includes(tag.id)).map((tag) => ({ skill, tag })));
-
-  function toggleSpecializationTag(category: string, tagId: string) {
-    setSpecializationTags((current) => {
-      const selected = current[category] ?? [];
-      const next = selected.includes(tagId) ? selected.filter((id) => id !== tagId)
-        : selected.length >= MAX_PROFILE_TAGS ? selected : [...selected, tagId];
-      return { ...current, [category]: next };
-    });
-  }
 
   // Opt-in, separate from the private onboarding address: null until a helper
   // explicitly sets it here, never derived or copied from the private fields.
@@ -261,49 +182,6 @@ function ProfileEditor({ profile }: { profile: ProfileRow }) {
     finally { pending.current = false; setSaving(false); }
   }
 
-  // One Save action from the user's perspective: save the profile/skills,
-  // then persist specialization selections for the saved skills. A skill
-  // that's being deselected has its specializations cleared first, while
-  // set_helper_tags can still validate that category against the
-  // not-yet-updated skill list (it would reject the same call once the
-  // skill is actually gone from profiles.skills).
-  async function saveProfile(e: React.FormEvent) {
-    e.preventDefault();
-    if (pending.current || !dirty) return;
-    setError(null); setMessage(null);
-    if (skills.includes("Other") && !skillsOtherText.trim()) { setError("Specify your OTHER skill, or remove OTHER from Skills I can use to make money."); return; }
-    if (services.includes("Other") && !servicesOtherText.trim()) { setError("Specify your OTHER service, or remove OTHER from Services I might need."); return; }
-    pending.current = true; setSaving(true);
-    let profileSaved = false;
-    try {
-      if (helperDataLoaded) {
-        for (const category of profile.skills.filter((item) => !skills.includes(item))) {
-          const { error: clearError } = await supabase.rpc("set_helper_tags", { p_service_type: category, p_tag_ids: [] });
-          if (clearError) throw clearError;
-        }
-      }
-      // The OTHER text columns are sent only when they changed (see lib/profile-save.ts).
-      const { error: profileError } = await supabase.from("profiles")
-        .update(profileUpdate({ skills, services, skillsOtherText, servicesOtherText }, profile))
-        .eq("id", profile.id).select("id").single();
-      if (profileError) throw profileError;
-      profileSaved = true;
-      if (helperDataLoaded) {
-        for (const category of skills) {
-          const { error: tagError } = await supabase.rpc("set_helper_tags", { p_service_type: category, p_tag_ids: specializationTags[category] ?? [] });
-          if (tagError) throw tagError;
-        }
-        setSavedSpecializations(specializationTags);
-      }
-      await confirmSave("Profile updated.");
-    } catch (error) {
-      setError(friendlyError(error, profileSaved
-        ? "Your profile saved, but some specializations couldn't be saved. Try saving again."
-        : "Couldn't save your profile. Please try again."));
-      if (profileSaved) { try { await refreshProfile(); } catch {} }
-    } finally { pending.current = false; setSaving(false); }
-  }
-
   const total = profile.wom_count + profile.lemon_count;
   return <div className="mx-auto max-w-lg space-y-6">
     <div className="flex items-center justify-between gap-4">
@@ -331,34 +209,6 @@ function ProfileEditor({ profile }: { profile: ProfileRow }) {
       <SavedServices userId={profile.id} />
       <Link href="/services" className="touch-link inline-block text-sm font-medium text-brand-700">Choose or edit your services</Link>
     </section>
-    {/* The retired flat skills/services lists: only shown to members who still have entries from
-        them, so they can be reviewed or cleared. New members never see this old list. */}
-    {(profile.skills.length > 0 || profile.services.length > 0) && <form onSubmit={saveProfile} className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
-      <fieldset disabled={saving} className="space-y-3">
-        <CategoryList title="Skills I can use to make money" selected={skills} setSelected={handleSkillsChange} otherText={skillsOtherText} setOtherText={setSkillsOtherText} />
-        {specializationSkills.length > 0 && (
-          <fieldset className="min-w-0"><legend className="text-sm font-medium">Specializations (optional)</legend>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              {chosenSpecializations.map(({ skill, tag }) => (
-                <span key={tag.id} className="inline-flex items-center rounded-full bg-neutral-100 pl-3 text-sm text-neutral-800">
-                  {tag.name}
-                  <button type="button" onClick={() => toggleSpecializationTag(skill, tag.id)} aria-label={`Remove ${tag.name}`}
-                    className="flex h-11 w-11 items-center justify-center rounded-full text-neutral-500 hover:text-neutral-900">✕</button>
-                </span>
-              ))}
-              {chosenSpecializations.length === 0 && <span className="text-sm text-neutral-500">None added yet.</span>}
-              <button type="button" onClick={() => setSheetScope(ALL_SKILLS)} aria-label="Add specializations"
-                className="inline-flex min-h-9 items-center rounded-full border border-dashed border-brand-600 px-3 text-sm font-medium text-brand-700 hover:bg-brand-50">+ Add</button>
-            </div>
-          </fieldset>
-        )}
-        <CategoryList title="Services I might need" selected={services} setSelected={setServices} otherText={servicesOtherText} setOtherText={setServicesOtherText} />
-        <button type="submit" disabled={!dirty} className={`flex w-full items-center justify-center whitespace-nowrap rounded-xl px-4 py-2.5 font-medium transition-colors disabled:cursor-not-allowed ${dirty
-          ? "bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-60"
-          : "bg-neutral-200 text-neutral-500"}`}>{saving ? "Updating…" : "Update profile"}</button>
-        <p className="text-center text-xs text-neutral-500">{dirty ? "You have unsaved changes." : "No changes yet."}</p>
-      </fieldset>
-    </form>}
     {message && <p role="status" className="text-sm text-brand-700">{message}</p>}
     {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
 
@@ -415,32 +265,6 @@ function ProfileEditor({ profile }: { profile: ProfileRow }) {
       <LogoutButton className="flex w-full items-center justify-center rounded-xl border border-neutral-300 bg-white px-4 py-2.5 font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-60" />
     </div>
 
-
-    {sheetSkills.length > 0 && (
-      <OptionSheet title={sheetScope === ALL_SKILLS ? "Add specializations" : (SPECIALIZATION_PROMPTS[sheetSkills[0]] ?? `What kind of ${sheetSkills[0].toLowerCase()}?`)}
-        onClose={() => setSheetScope(null)}
-        footer={<div className="flex items-center justify-between gap-3">
-          <p className="text-sm text-neutral-500">{chosenSpecializations.filter(({ skill }) => sheetSkills.includes(skill)).length} selected</p>
-          <button type="button" onClick={() => setSheetScope(null)} className="rounded-xl bg-brand-600 px-6 py-2.5 font-medium text-white hover:bg-brand-700">Done</button>
-        </div>}>
-        {sheetSkills.map((skill) => {
-          const selectedIds = specializationTags[skill] ?? [];
-          return <div key={skill} role="group" aria-label={`${skill} specializations`} className="pb-2">
-            <p className="px-3 pt-2 text-xs font-semibold uppercase tracking-wide text-brand-700">{skill}</p>
-            {(tagCatalog[skill] ?? []).map((tag) => {
-              const selected = selectedIds.includes(tag.id);
-              const atLimit = !selected && selectedIds.length >= MAX_PROFILE_TAGS;
-              return <button key={tag.id} type="button" role="checkbox" aria-checked={selected} disabled={atLimit}
-                onClick={() => toggleSpecializationTag(skill, tag.id)}
-                className="flex min-h-12 w-full items-center justify-between gap-3 rounded-xl px-3 text-left text-sm text-neutral-900 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-50">
-                <span>{tag.name}</span>
-                <span aria-hidden="true" className={`flex h-6 w-6 items-center justify-center rounded-md border text-sm ${selected ? "border-brand-600 bg-brand-600 text-white" : "border-neutral-300 text-transparent"}`}>✓</span>
-              </button>;
-            })}
-          </div>;
-        })}
-      </OptionSheet>
-    )}
 
   </div>;
 }

@@ -6,14 +6,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import HelperSignInPrompt from "@/components/HelperSignInPrompt";
 import OfferedServices, { type OfferedRow } from "@/components/OfferedServices";
 import ProfilePhoto from "@/components/ProfilePhoto";
-import TagChip from "@/components/TagChip";
 import { useAuth } from "@/lib/auth-context";
 import { findHelperHref, helperProfileHref, rpcActionError } from "@/lib/journey";
-import { postRequestHref, requestableCategories } from "@/lib/helper-request";
+import { postRequestHref } from "@/lib/helper-request";
 import { SERVICE_TYPES } from "@/lib/services";
+import { offeredCategories } from "@/lib/helper-offers";
 import { createClient } from "@/lib/supabase/client";
-import { profileTagsForCategory, withProfileTags } from "@/lib/tags";
-import type { PublicProfile, PublicProfileWithTags } from "@/lib/database.types";
+import type { PublicProfile } from "@/lib/database.types";
 
 function PublicProfileView({ username }: { username: string }) {
   const supabase = createClient();
@@ -23,7 +22,7 @@ function PublicProfileView({ username }: { username: string }) {
   const params = useSearchParams();
   const category = params.get("category");
   const fromFinder = params.get("from") === "find-helper";
-  const [profile, setProfile] = useState<PublicProfileWithTags | null | undefined>(undefined);
+  const [profile, setProfile] = useState<PublicProfile | null | undefined>(undefined);
   const [gigsWorked, setGigsWorked] = useState<number | null>(null);
   // Lemon count (the other half of this ratio) is private and never leaves
   // get_public_stats() -- only the pre-computed percentage does. ESG-FDBK-001.
@@ -58,9 +57,8 @@ function PublicProfileView({ username }: { username: string }) {
       .maybeSingle()
       .then(async ({ data }) => {
         if (!data) { setProfile(null); return; }
-        // A tag lookup failure must not hide the profile itself.
-        const [withTags] = await withProfileTags(supabase, [data as PublicProfile]).catch(() => [{ ...(data as PublicProfile), profile_tags: [] }]);
-        setProfile(withTags);
+        // `skills` here is what they currently offer, not the old profile list.
+        setProfile({ ...(data as PublicProfile), skills: await offeredCategories(supabase, data.id).catch(() => []) });
         const { data: stats } = await supabase.rpc("get_public_stats", { p_profile_id: data.id });
         setGigsWorked(stats?.[0]?.gigs_worked_count ?? 0);
         setWomPercentage(stats?.[0]?.wom_percentage ?? null);
@@ -99,7 +97,7 @@ function PublicProfileView({ username }: { username: string }) {
         {/* Only when the profile was opened from Find a Helper: from a gig in Find Gigs the viewer is
             the helper, so "Post a Gig" for the poster makes no sense there. */}
         {user && profile.id !== user.id && fromFinder && (
-          <Link href={postRequestHref(profile.username, requestableCategories(profile.skills, SERVICE_TYPES).includes(category ?? "") ? category : null)}
+          <Link href={postRequestHref(profile.username, profile.skills.includes(category ?? "") ? category : null)}
             aria-label={`Post a Gig for @${profile.username}`} title="Send this helper a private request"
             className="flex min-h-11 shrink-0 items-center rounded-xl bg-brand-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-brand-700">
             Post a Gig
@@ -139,38 +137,8 @@ function PublicProfileView({ username }: { username: string }) {
         </section>
       )}
 
-      {profile.skills.length > 0 && offered.length === 0 && (
-        <div>
-          <h3 className="mb-1 text-sm font-medium text-neutral-500">Skills</h3>
-          <div className="flex flex-wrap gap-2">
-            {profile.skills.map((s) => (
-              <span key={s} className="rounded-full bg-neutral-100 px-3 py-1 text-sm">
-                {s}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
       <OfferedServices rows={offered} />
 
-      {profile.skills.some((s) => profileTagsForCategory(profile, s).length > 0) && (
-        <div className="space-y-2">
-          <h3 className="text-sm font-medium text-neutral-500">Specializations</h3>
-          {profile.skills.map((skill) => {
-            const tags = profileTagsForCategory(profile, skill);
-            if (tags.length === 0) return null;
-            return (
-              <div key={skill}>
-                <div className="text-xs font-medium uppercase tracking-wide text-brand-700">{skill}</div>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {tags.map((tag) => <TagChip key={tag.id}>{tag.name}</TagChip>)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 }

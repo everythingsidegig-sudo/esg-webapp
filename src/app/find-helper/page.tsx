@@ -11,9 +11,10 @@ import TagChip from "@/components/TagChip";
 import { useAuth } from "@/lib/auth-context";
 import { helperProfileHref } from "@/lib/journey";
 import { createClient } from "@/lib/supabase/client";
-import type { PublicProfile, PublicProfileWithTags, Tag } from "@/lib/database.types";
-import { SERVICE_TYPES, SPECIALIZATION_PROMPTS } from "@/lib/services";
-import { loadTagCatalog, profileTagsForCategory, withProfileTags } from "@/lib/tags";
+import type { PublicProfile, PublicProfileWithTags } from "@/lib/database.types";
+import { SERVICE_TYPES } from "@/lib/services";
+import { helpersInCategory, withOfferedCategories } from "@/lib/helper-offers";
+import { profileTagsForCategory, withProfileTags } from "@/lib/tags";
 import { pathLabel, searchCatalog, type SearchHit } from "@/lib/service-selection";
 import { hasPromptedForLocation, haversineKm, loadJourneyLocation, markLocationPrompted } from "@/lib/location";
 import RadiusSlider from "@/components/RadiusSlider";
@@ -90,12 +91,9 @@ export default function FindHelper() {
   const supabase = createClient();
   const router = useRouter();
   const [category, setCategory] = useState<string | null>(null);
-  const [tagCatalog, setTagCatalog] = useState<Record<string, Tag[]>>({});
-  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [helpers, setHelpers] = useState<PublicProfileWithTags[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
   // Defaults to a visible radius, same as Browse's slider, rather than hidden behind
   // "Any distance" -- opting into no limit is still one click away.
   const [radiusKm, setRadiusKm] = useState<number | null>(DEFAULT_RADIUS_KM);
@@ -125,7 +123,7 @@ export default function FindHelper() {
         if (ids.length === 0) return [] as PublicProfileWithTags[];
         const { data: profiles, error: profileError } = await supabase.from("public_profiles").select("*").in("id", ids);
         if (profileError) throw profileError;
-        return withProfileTags(supabase, (profiles as PublicProfile[] | null) ?? []);
+        return withProfileTags(supabase, await withOfferedCategories(supabase, (profiles as PublicProfile[] | null) ?? []));
       })
       .then((rows) => { if (active) { setServiceHelpers(rows); setServiceLoading(false); } },
         () => { if (active) { setServiceError("Couldn't load helpers. Please refresh and try again."); setServiceHelpers([]); setServiceLoading(false); } });
@@ -133,25 +131,11 @@ export default function FindHelper() {
   }, [supabase, serviceFilter, user]);
 
   useEffect(() => {
-    loadTagCatalog(supabase).then(setTagCatalog).catch(() => {});
-  }, [supabase]);
-
-  useEffect(() => {
     if (!category) return;
     let active = true;
-    let query = supabase
-      .from("public_profiles")
-      .select("*")
-      // skills is JSONB: a JS array would be sent as the PostgreSQL array literal cs.{Yard Work}
-      // (22P02 / HTTP 400), so pass the JSON text to get cs.["Yard Work"].
-      .contains("skills", JSON.stringify([category]));
     // Never show a signed-in helper their own profile in their own search.
-    if (user) query = query.neq("id", user.id);
-    query
-      .then(async ({ data, error }) => {
-        if (error) throw error;
-        return withProfileTags(supabase, (data as PublicProfile[] | null) ?? []);
-      })
+    helpersInCategory(supabase, category, user?.id)
+      .then((rows) => withProfileTags(supabase, rows))
       .then((rows) => {
         if (!active) return;
         setHelpers(rows);
@@ -189,10 +173,6 @@ export default function FindHelper() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const categoryTags = category ? (tagCatalog[category] ?? []) : [];
-  const chosenTags = categoryTags.filter((tag) => selectedTagIds.includes(tag.id));
-  const toggleTag = (id: string) => setSelectedTagIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
-
   function chooseCategory(next: string) {
     // Keep the chosen category in the address so Back, a shared link, or a return from
     // sign-in lands on the same search (the history entry is replaced, not added).
@@ -200,29 +180,13 @@ export default function FindHelper() {
     setCategory(next);
     setServiceFilter(null);
     setServiceQuery("");
-    setSelectedTagIds([]);
-    setSheetOpen(false);
     setLoading(true);
     setError(null);
   }
 
-  const { matching, others } = useMemo(() => {
-    if (selectedTagIds.length === 0 || !category) return { matching: helpers, others: [] as PublicProfileWithTags[] };
-    const matching: PublicProfileWithTags[] = [];
-    const others: PublicProfileWithTags[] = [];
-    for (const helper of helpers) {
-      const tags = profileTagsForCategory(helper, category);
-      if (tags.some((tag) => selectedTagIds.includes(tag.id))) matching.push(helper);
-      else if (tags.length === 0) others.push(helper);
-      // Has specialization tags for this category, but none match the filter: excluded entirely.
-    }
-    return { matching, others };
-  }, [helpers, selectedTagIds, category]);
-
   function chooseService(hit: SearchHit) {
     try { window.history.replaceState(null, "", "/find-helper"); } catch { /* no window (tests) */ }
     setCategory(null);
-    setSelectedTagIds([]);
     setServiceQuery("");
     setServiceHelpers([]);
     setServiceFilter(hit);
@@ -230,8 +194,7 @@ export default function FindHelper() {
   const serviceHits = serviceQuery.trim() ? searchCatalog(serviceQuery, 8) : [];
   const serviceByDistance = useMemo(() => withDistance(serviceHelpers, radiusKm, searcherLocation), [serviceHelpers, radiusKm, searcherLocation]);
 
-  const matchingByDistance = useMemo(() => withDistance(matching, radiusKm, searcherLocation), [matching, radiusKm, searcherLocation]);
-  const othersByDistance = useMemo(() => withDistance(others, radiusKm, searcherLocation), [others, radiusKm, searcherLocation]);
+  const helpersByDistance = useMemo(() => withDistance(helpers, radiusKm, searcherLocation), [helpers, radiusKm, searcherLocation]);
 
   return (
     <div className="space-y-5">
@@ -301,69 +264,23 @@ export default function FindHelper() {
 
       {!category && !serviceFilter && <p className="text-neutral-500">Choose a category to see nearby helpers.</p>}
 
-      {category && categoryTags.length > 0 && (
-        <fieldset className="min-w-0 w-full">
-          <legend className="text-sm font-medium">Specializations (optional)</legend>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            {chosenTags.map((tag) => (
-              <span key={tag.id} className="inline-flex items-center rounded-full bg-neutral-100 pl-3 text-sm text-neutral-800">
-                {tag.name}
-                <button type="button" onClick={() => toggleTag(tag.id)} aria-label={`Remove ${tag.name}`}
-                  className="flex h-11 w-11 items-center justify-center rounded-full text-neutral-500 hover:text-neutral-900">✕</button>
-              </span>
-            ))}
-            {chosenTags.length === 0 && <span className="text-sm text-neutral-500">Any specialization.</span>}
-            <button type="button" onClick={() => setSheetOpen(true)} aria-label="Add specializations"
-              className="inline-flex min-h-9 items-center rounded-full border border-dashed border-brand-600 px-3 text-sm font-medium text-brand-700 hover:bg-brand-50">+ Add</button>
-          </div>
-        </fieldset>
-      )}
-
       {category && radiusKm !== null && (searcherLocation.lat == null || searcherLocation.lng == null) && (
         <p role="status" className="text-sm text-neutral-600">Add a ZIP code or use your location above to filter by distance.</p>
       )}
       {category && loading && <p className="text-neutral-500">Loading helpers…</p>}
       {error && <p role="alert">{error}</p>}
-      {category && !loading && !error && matchingByDistance.length === 0 && othersByDistance.length === 0 && (
+      {category && !loading && !error && helpersByDistance.length === 0 && (
         <p className="text-neutral-500">No helpers found for {category} yet.</p>
       )}
 
-      {category && matchingByDistance.length > 0 && (
-        <div className="space-y-2">
-          {selectedTagIds.length > 0 && <h2 className="text-sm font-semibold text-neutral-500">Matching specializations</h2>}
-          <div className="grid gap-3">
-            {matchingByDistance.map(({ profile, distanceKm }) => <HelperCard key={profile.id} profile={profile} category={category} distanceKm={distanceKm} gated={gated} onGate={setGate} />)}
-          </div>
-        </div>
-      )}
-
-      {category && othersByDistance.length > 0 && (
-        <div className="space-y-2">
-          <h2 className="text-sm font-semibold text-neutral-500">Other {category} helpers</h2>
-          <div className="grid gap-3">
-            {othersByDistance.map(({ profile, distanceKm }) => <HelperCard key={profile.id} profile={profile} category={category} distanceKm={distanceKm} gated={gated} onGate={setGate} />)}
-          </div>
+      {category && helpersByDistance.length > 0 && (
+        <div className="grid gap-3">
+          {helpersByDistance.map(({ profile, distanceKm }) => <HelperCard key={profile.id} profile={profile} category={category} distanceKm={distanceKm} gated={gated} onGate={setGate} />)}
         </div>
       )}
       {gate && (category || serviceFilter) && helperProfileHref(gate, serviceFilter ? null : category) && (
         <OptionSheet title={`Sign in to view @${gate}`} onClose={() => setGate(null)}>
           <HelperSignInPrompt username={gate} destination={helperProfileHref(gate, serviceFilter ? null : category)!} onContinueBrowsing={() => setGate(null)} />
-        </OptionSheet>
-      )}
-      {sheetOpen && category && categoryTags.length > 0 && (
-        <OptionSheet title={SPECIALIZATION_PROMPTS[category] ?? `What kind of ${category.toLowerCase()}?`} onClose={() => setSheetOpen(false)}
-          footer={<div className="flex items-center justify-between gap-3">
-            <p className="text-sm text-neutral-500">{chosenTags.length} selected</p>
-            <button type="button" onClick={() => setSheetOpen(false)} className="rounded-xl bg-brand-600 px-6 py-2.5 font-medium text-white hover:bg-brand-700">Done</button>
-          </div>}>
-          {categoryTags.map((tag) => {
-            const selected = selectedTagIds.includes(tag.id);
-            return <button key={tag.id} type="button" role="checkbox" aria-checked={selected} onClick={() => toggleTag(tag.id)}
-              className="flex min-h-12 w-full items-center justify-between gap-3 rounded-xl px-3 text-left text-sm text-neutral-900 hover:bg-neutral-50">
-              <span>{tag.name}</span>
-              <span aria-hidden="true" className={`flex h-6 w-6 items-center justify-center rounded-md border text-sm ${selected ? "border-brand-600 bg-brand-600 text-white" : "border-neutral-300 text-transparent"}`}>✓</span>
-            </button>;
-          })}
         </OptionSheet>
       )}
     </div>

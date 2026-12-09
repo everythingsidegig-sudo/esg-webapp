@@ -123,6 +123,19 @@ async function component(path, name, overrides = {}) {
     "@/components/DisputePanel": { default: "dispute-panel" },
     "@/lib/disputes": disputeLib,
     "@/lib/service-sync": serviceSyncLib,
+    // Screen tests only: eligibility is stood in by the fixtures' `skills`. The real matching, on selected
+    // services, is lib/helper-offers.ts and has its own tests below.
+    "@/lib/helper-offers": {
+      offeredCategories: async (client, id) => (await client.from("public_profiles").select("id,username,skills").eq("id", id).maybeSingle()).data?.skills ?? [],
+      withOfferedCategories: async (_client, rows) => rows,
+      helpersInCategory: async (client, category, excludeId) => {
+        let query = client.from("public_profiles").select("*").contains("skills", JSON.stringify([category]));
+        if (excludeId) query = query.neq("id", excludeId);
+        const { data, error } = await query;
+        if (error) throw error;
+        return data ?? [];
+      },
+    },
     "@/components/DeleteAccount": { default: "delete-account" },
     "@/components/HowItWorks": { default: "how-it-works" },
     "@/components/Icon": { default: "icon" },
@@ -182,76 +195,6 @@ const specializationSheet = (tree) => nodes(tree, (node) => node.type === "optio
 const sheetRow = (tree, label) => nodes(specializationSheet(tree) ?? {}, (node) => node.type === "button" && node.props.role === "checkbox"
   && Array.isArray(node.props.children) && node.props.children[0]?.props?.children === label)[0];
 
-test("profile skills/services selections pass through to CategoryList, toggle independently, preserve a legacy value, and save the same arrays", async () => {
-  let saved;
-  const client = { from: (table) => table === "profile_tags"
-    ? { select: () => ({ eq: async () => ({ data: [], error: null }) }) }
-    : { update: (payload) => {
-        saved = payload;
-        return { eq: () => ({ select: () => ({ single: async () => ({ error: null }) }) }) };
-      } },
-    // The unified Save also syncs specializations for whatever ends up selected;
-    // this test only cares about the profiles.update payload, so a no-op stub
-    // is enough to let those calls succeed harmlessly.
-    rpc: async () => ({ data: null, error: null }),
-  };
-  // "Legacy skill" stands in for a stored value outside the master list
-  // (e.g. pre-rename data) -- CategoryList only ever renders the official
-  // categories, but the raw array must still pass through untouched.
-  const original = { ...profile, skills: ["Cleaning", "Legacy skill"] };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", { client });
-  let tree = app.render({ profile: original });
-  assert.deepEqual(skillsList(tree).props.selected, ["Cleaning", "Legacy skill"]);
-  assert.deepEqual(servicesList(tree).props.selected, ["Other"]);
-
-  toggleCategory(skillsList(tree), "Cleaning"); // deselect
-  tree = app.render({ profile: original });
-  assert.deepEqual(skillsList(tree).props.selected, ["Legacy skill"], "deselecting one skill leaves the legacy value untouched");
-
-  toggleCategory(skillsList(tree), "Handyman"); // select a different skill
-  tree = app.render({ profile: original });
-  assert.deepEqual(skillsList(tree).props.selected, ["Legacy skill", "Handyman"]);
-
-  toggleCategory(servicesList(tree), "Other"); // deselect, independently of skills
-  tree = app.render({ profile: original });
-  assert.deepEqual(servicesList(tree).props.selected, []);
-
-  await nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-  assert.deepEqual(JSON.parse(JSON.stringify(saved)), {
-    skills: ["Legacy skill", "Handyman"], services: [],   // no OTHER text columns: neither changed
-  });
-  const refreshed = await component("src/app/profile/page.tsx", "ProfileEditor", { client });
-  const refreshedTree = refreshed.render({ profile: { ...original, ...saved } });
-  assert.deepEqual(skillsList(refreshedTree).props.selected, ["Legacy skill", "Handyman"], "a legacy value survives the save round-trip");
-});
-
-test("Profile: selecting a skill immediately reveals the specializations section, whose Add opens a sheet of options, with no 'tag' wording", async () => {
-  const client = { from: (table) => table === "profile_tags" ? { select: () => ({ eq: async () => ({ data: [], error: null }) }) } : { update: () => ({}) } };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", {
-    client,
-    mocks: { "@/lib/tags": { loadTagCatalog: async () => ({ Cleaning: [{ id: "t1", name: "Deep Cleaning", service_type: "Cleaning" }] }), MAX_PROFILE_TAGS: 8 } },
-  });
-  app.render({ profile: { ...profile, skills: [] } }); await flush();
-  let tree = app.render({ profile: { ...profile, skills: [] } });
-  assert.equal(editSpecializations(tree), undefined, "no specializations section before a skill is selected");
-  toggleCategory(skillsList(tree), "Cleaning");
-  tree = app.render({ profile: { ...profile, skills: [] } });
-  assert.ok(editSpecializations(tree), "the specializations section appears immediately, before saving");
-  assert.equal(nodes(tree, (node) => node.props.children === "None added yet.").length, 1, "empty state until something is chosen");
-  assert.equal(specializationSheet(tree).props.title, "What kind of cleaning?", "selecting the skill opens its options straight away");
-  specializationSheet(tree).props.onClose();
-  tree = app.render({ profile: { ...profile, skills: [] } });
-  assert.equal(specializationSheet(tree), undefined, "closing the sheet leaves the skill selected");
-  editSpecializations(tree).props.onClick();
-  tree = app.render({ profile: { ...profile, skills: [] } });
-  assert.equal(specializationSheet(tree).props.title, "Add specializations", "+ Add reopens options for all selected skills");
-  assert.ok(sheetRow(tree, "Deep Cleaning"), "the option appears as a row in the sheet");
-
-  const allText = nodes(tree, (node) => typeof node.props?.children === "string").map((node) => node.props.children).join(" ");
-  assert.doesNotMatch(allText, /\btags?\b/i, "no 'tag' wording is shown to the user");
-  assert.doesNotMatch(allText, /profile_tags/i);
-});
-
 test("Profile: 'Your area' location section shows and works even with no skills selected (was previously hidden behind having a skill), and saving also updates this browser's area for Browse/Find a Helper", async () => {
   const calls = [];
   const written = [];
@@ -278,184 +221,9 @@ test("Profile: 'Your area' location section shows and works even with no skills 
   assert.deepEqual(written, [["esg:general-area", { text: "Lund, Sweden", lat: null, lng: null }]], "also written through to the general area Browse/Find a Helper/`/location` read");
 });
 
-test("Profile: each newly selected skill opens its own options sheet, and every pick lands in the one specializations section", async () => {
-  const client = { from: (table) => table === "profile_tags" ? { select: () => ({ eq: async () => ({ data: [], error: null }) }) } : { update: () => ({}) } };
-  const catalog = {
-    Cleaning: [{ id: "c1", name: "Deep Cleaning", service_type: "Cleaning" }],
-    Other: [{ id: "o1", name: "Errands", service_type: "Other" }],
-  };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", {
-    client, mocks: { "@/lib/tags": { loadTagCatalog: async () => catalog, MAX_PROFILE_TAGS: 8 } },
-  });
-  const props = { profile: { ...profile, skills: ["Errands"], services: [] } };
-  app.render(props); await flush();
-  let tree = app.render(props);
-
-  toggleCategory(skillsList(tree), "Cleaning");
-  tree = app.render(props);
-  assert.equal(specializationSheet(tree).props.title, "What kind of cleaning?");
-  assert.deepEqual(nodes(specializationSheet(tree), (node) => node.props.role === "group").map((node) => node.props["aria-label"]), ["Cleaning specializations"], "only that skill's options");
-  sheetRow(tree, "Deep Cleaning").props.onClick();
-  tree = app.render(props);
-  specializationSheet(tree).props.onClose();
-  tree = app.render(props);
-
-  toggleCategory(skillsList(tree), "Other");
-  tree = app.render(props);
-  assert.equal(specializationSheet(tree).props.title, "What kind of help?");
-  assert.deepEqual(nodes(specializationSheet(tree), (node) => node.props.role === "group").map((node) => node.props["aria-label"]), ["Other specializations"], "the new skill's options, not the previous skill's");
-  sheetRow(tree, "Errands").props.onClick();
-  tree = app.render(props);
-  specializationSheet(tree).props.onClose();
-  tree = app.render(props);
-
-  assert.equal(specializationSheet(tree), undefined);
-  assert.ok(removeSpecialization(tree, "Deep Cleaning") && removeSpecialization(tree, "Errands"), "picks from both skills appear together in the specializations section");
-
-  toggleCategory(skillsList(tree), "Other"); // deselecting must not open a sheet
-  tree = app.render(props);
-  assert.equal(specializationSheet(tree), undefined, "deselecting a skill does not open anything");
-});
-
-test("Profile: deselecting the last skill with specializations hides the section and closes an open sheet", async () => {
-  const client = { from: (table) => table === "profile_tags" ? { select: () => ({ eq: async () => ({ data: [], error: null }) }) } : { update: () => ({}) } };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", {
-    client,
-    mocks: { "@/lib/tags": { loadTagCatalog: async () => ({ Cleaning: [{ id: "t1", name: "Deep Cleaning", service_type: "Cleaning" }] }), MAX_PROFILE_TAGS: 8 } },
-  });
-  const withSkill = { ...profile, skills: ["Cleaning"] };
-  app.render({ profile: withSkill }); await flush();
-  let tree = app.render({ profile: withSkill });
-  assert.ok(editSpecializations(tree), "specializations section present while the skill is selected");
-  editSpecializations(tree).props.onClick();
-  tree = app.render({ profile: withSkill });
-  assert.ok(specializationSheet(tree), "sheet is open");
-  toggleCategory(skillsList(tree), "Cleaning");
-  tree = app.render({ profile: withSkill });
-  assert.equal(editSpecializations(tree), undefined, "section disappears once no selected skill has specializations");
-  assert.equal(specializationSheet(tree), undefined, "an open sheet for a deselected skill closes");
-});
-
-test("Profile Save persists skill/service changes and specializations together, clearing a deselected skill's specializations first", async () => {
-  const calls = [];
-  const client = {
-    from(table) {
-      if (table === "profile_tags") {
-        return { select: () => ({ eq: async () => ({
-          data: [
-            { tag: { id: "t1", name: "Deep Cleaning", service_type: "Cleaning" } },
-            { tag: { id: "t2", name: "Plumbing", service_type: "Handyman" } },
-          ],
-          error: null,
-        }) }) };
-      }
-      return { update: (payload) => {
-        calls.push({ type: "profile-update", payload });
-        return { eq: () => ({ select: () => ({ single: async () => ({ error: null }) }) }) };
-      } };
-    },
-    rpc: async (name, payload) => { calls.push({ type: "rpc", name, payload }); return { data: null, error: null }; },
-  };
-  const withSkills = { ...profile, skills: ["Cleaning", "Handyman"], services: [] };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", {
-    client,
-    mocks: { "@/lib/tags": {
-      loadTagCatalog: async () => ({
-        Cleaning: [{ id: "t1", name: "Deep Cleaning", service_type: "Cleaning" }, { id: "t3", name: "Kitchen", service_type: "Cleaning" }],
-        Handyman: [{ id: "t2", name: "Plumbing", service_type: "Handyman" }],
-      }),
-      MAX_PROFILE_TAGS: 8,
-    } },
-  });
-  app.render({ profile: withSkills }); await flush();
-  let tree = app.render({ profile: withSkills });
-  toggleCategory(skillsList(tree), "Handyman"); // deselect a skill that had a specialization
-  tree = app.render({ profile: withSkills });
-  editSpecializations(tree).props.onClick();
-  tree = app.render({ profile: withSkills });
-  sheetRow(tree, "Kitchen").props.onClick(); // add a second specialization to the remaining skill
-  tree = app.render({ profile: withSkills });
-  await nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-
-  const rpcCalls = calls.filter((c) => c.type === "rpc");
-  const profileUpdateIndex = calls.findIndex((c) => c.type === "profile-update");
-  assert.equal(rpcCalls.length, 2, "one clear call for the deselected skill, one sync call for the remaining skill");
-  assert.equal(rpcCalls[0].payload.p_service_type, "Handyman");
-  assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls[0].payload.p_tag_ids)), [], "deselected skill's specializations are cleared");
-  assert.ok(calls.indexOf(rpcCalls[0]) < profileUpdateIndex, "clearing happens before the skill is actually removed from the database, while it's still valid");
-  assert.equal(rpcCalls[1].payload.p_service_type, "Cleaning");
-  assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls[1].payload.p_tag_ids)).sort(), ["t1", "t3"], "remaining skill's specializations (existing + newly added) are saved");
-  assert.ok(calls.indexOf(rpcCalls[1]) > profileUpdateIndex, "syncing the remaining skill happens after the profile update confirms it");
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[profileUpdateIndex].payload)), {
-    skills: ["Cleaning"], services: [],   // no OTHER text columns: neither changed
-  });
-});
-
-test("Profile Save reports a distinct message when the profile saves but specialization sync fails afterward", async () => {
-  const client = {
-    from(table) {
-      if (table === "profile_tags") return { select: () => ({ eq: async () => ({ data: [], error: null }) }) };
-      return { update: () => ({ eq: () => ({ select: () => ({ single: async () => ({ error: null }) }) }) }) };
-    },
-    rpc: async () => ({ data: null, error: new Error("network blip") }),
-  };
-  const withSkill = { ...profile, skills: ["Cleaning"], services: [] };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", {
-    client,
-    mocks: { "@/lib/tags": { loadTagCatalog: async () => ({ Cleaning: [{ id: "t1", name: "Deep Cleaning", service_type: "Cleaning" }] }), MAX_PROFILE_TAGS: 8 } },
-  });
-  app.render({ profile: withSkill }); await flush();
-  let tree = app.render({ profile: withSkill });
-  toggleCategory(skillsList(tree), "Other");
-  tree = app.render({ profile: withSkill });
-  skillsList(tree).props.setOtherText("Something else");
-  tree = app.render({ profile: withSkill });
-  await nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-  tree = app.render({ profile: withSkill });
-  assert.equal(nodes(tree, (node) => node.props.role === "alert" && /profile saved/i.test(node.props.children)).length, 1, "distinguishes a partial failure from a full failure");
-  assert.equal(nodes(tree, (node) => node.props.role === "status").length, 0, "does not also show a misleading success message");
-});
-
 // ESG-SVC-001 v1.0 §5: OTHER's "please specify" text is mandatory exactly
 // while OTHER is selected, for Skills and Services independently -- and this
 // must be enforced before anything is sent, same as Registration.
-test("Profile Save blocks selecting OTHER without specifying it, for skills and services independently", async () => {
-  const calls = [];
-  const client = {
-    from: (table) => table === "profile_tags" ? { select: () => ({ eq: async () => ({ data: [], error: null }) }) }
-      : { update: (payload) => { calls.push(payload); return { eq: () => ({ select: () => ({ single: async () => ({ error: null }) }) }) }; } },
-    rpc: async () => ({ data: null, error: null }),
-  };
-  const soloProfile = { ...profile, skills: ["Errands"], services: [] };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", { client });
-  app.render({ profile: soloProfile }); await flush();
-  let tree = app.render({ profile: soloProfile });
-  const submit = () => nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-
-  toggleCategory(skillsList(tree), "Other");
-  tree = app.render({ profile: soloProfile });
-  await submit();
-  tree = app.render({ profile: soloProfile });
-  assert.deepEqual(calls, [], "never saves while OTHER is selected with no text");
-  assert.equal(nodes(tree, (node) => node.props.role === "alert" && /Skills I can use to make money/.test(node.props.children)).length, 1);
-
-  skillsList(tree).props.setOtherText("Juggling");
-  toggleCategory(servicesList(tree), "Other");
-  tree = app.render({ profile: soloProfile });
-  await submit();
-  tree = app.render({ profile: soloProfile });
-  assert.deepEqual(calls, [], "skills now has text, but services' OTHER still has none");
-  assert.equal(nodes(tree, (node) => node.props.role === "alert" && /Services I might need/.test(node.props.children)).length, 1);
-
-  servicesList(tree).props.setOtherText("Piano tuning");
-  tree = app.render({ profile: soloProfile });
-  await submit();
-  assert.equal(calls.length, 1, "both OTHER texts specified: the save proceeds");
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {
-    skills: ["Errands", "Other"], services: ["Other"], skills_other_text: "Juggling", services_other_text: "Piano tuning",
-  });
-});
-
 function profileTagsOnlyClient(rpcCalls) {
   return {
     from: (table) => table === "profile_tags" ? { select: () => ({ eq: async () => ({ data: [], error: null }) }) } : { update: () => ({}) },
@@ -594,128 +362,6 @@ test("Profile helper location: reverse-geocoding failure never falls back to the
   await flush();
   assert.equal(rpcCalls.length, 1);
   assert.equal(rpcCalls[0].payload.p_location_text, "Kävlinge", "the field remains editable and the manual entry is what gets saved");
-});
-
-test("Profile: existing profile values prepopulate the edit form", async () => {
-  const client = { from: (table) => table === "profile_tags" ? { select: () => ({ eq: async () => ({ data: [], error: null }) }) } : { update: () => ({}) } };
-  const existing = { ...profile, username: "ExistingUser1", skills: ["Cleaning"], services: ["Other"] };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", { client });
-  app.render({ profile: existing }); await flush();
-  const tree = app.render({ profile: existing });
-  const heading = nodes(tree, (node) => node.type === "h1")[0];
-  assert.equal(textOf(heading), "@ExistingUser1", "username is shown read-only from the existing profile, not as an editable field");
-  assert.deepEqual(skillsList(tree).props.selected, ["Cleaning"], "existing skills are preselected");
-  assert.deepEqual(servicesList(tree).props.selected, ["Other"], "existing services are preselected");
-});
-
-test("Profile: primary action is 'Update profile', shows 'Updating…' while saving, and the pending guard blocks a duplicate submit", async () => {
-  const calls = [];
-  const soloProfile = { ...profile, skills: ["Errands"], services: [] };
-  const client = {
-    from: (table) => table === "profile_tags"
-      ? { select: () => ({ eq: async () => ({ data: [], error: null }) }) }
-      : { update: (payload) => { calls.push(payload); return { eq: () => ({ select: () => ({ single: async () => ({ error: null }) }) }) }; } },
-    rpc: async () => ({ data: null, error: null }),
-  };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", { client });
-  app.render({ profile: soloProfile }); await flush();
-  let tree = app.render({ profile: soloProfile });
-  assert.ok(button(tree, "Update profile"), "primary action is labeled Update profile, not Save");
-  toggleCategory(skillsList(tree), "Other");
-  tree = app.render({ profile: soloProfile });
-  skillsList(tree).props.setOtherText("Something else");
-  tree = app.render({ profile: soloProfile });
-  const submit = () => nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-  const first = submit();
-  const second = submit(); // fired before the first call's promise settles
-  tree = app.render({ profile: soloProfile });
-  assert.ok(button(tree, "Updating…"), "shows a distinct loading label while saving");
-  assert.equal(nodes(tree, (node) => node.type === "fieldset")[0].props.disabled, true, "the form disables itself while saving");
-  await Promise.all([first, second]);
-  await flush();
-  assert.equal(calls.length, 1, "the pending guard drops the duplicate submission");
-  tree = app.render({ profile: soloProfile });
-  assert.equal(nodes(tree, (node) => node.props.role === "status" && node.props.children === "Profile updated.").length, 1);
-});
-
-test("Profile specializations: every skill's choices appear together as removable chips; the sheet groups options by skill and locks a skill at its limit", async () => {
-  const withSkills = { ...profile, skills: ["Cleaning", "Handyman"], services: ["Other"] };
-  const client = {
-    from: (table) => table === "profile_tags"
-      ? { select: () => ({ eq: async () => ({ data: [["t1", "Cleaning"], ["t2", "Cleaning"], ["h1", "Handyman"]].map(([id, service_type]) => ({ tag: { id, service_type } })), error: null }) }) }
-      : { update: () => ({}) },
-  };
-  const catalog = {
-    Cleaning: ["Deep Cleaning", "Kitchen", "Windows"].map((name, i) => ({ id: `t${i + 1}`, name, service_type: "Cleaning" })),
-    Handyman: [{ id: "h1", name: "Plumbing", service_type: "Handyman" }, { id: "h2", name: "Painting", service_type: "Handyman" }],
-  };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", {
-    client,
-    mocks: { "@/lib/tags": { loadTagCatalog: async () => catalog, MAX_PROFILE_TAGS: 2 } },
-  });
-  app.render({ profile: withSkills }); await flush();
-  let tree = app.render({ profile: withSkills });
-  for (const name of ["Deep Cleaning", "Kitchen", "Plumbing"]) assert.ok(removeSpecialization(tree, name), `${name} shows as a removable chip in the one section`);
-  assert.equal(removeSpecialization(tree, "Windows"), undefined, "unselected options are not chips");
-
-  editSpecializations(tree).props.onClick();
-  tree = app.render({ profile: withSkills });
-  assert.equal(nodes(specializationSheet(tree), (node) => node.props.role === "group").length, 2, "one group per skill inside a single sheet");
-  assert.equal(specializationSheet(tree).props.footer.props.children[0].props.children.join(""), "3 selected");
-  assert.equal(sheetRow(tree, "Windows").props.disabled, true, "Cleaning is at its limit of 2, so its unselected option locks");
-  assert.equal(sheetRow(tree, "Painting").props.disabled, false, "Handyman is under its own limit");
-
-  removeSpecialization(tree, "Kitchen").props.onClick();
-  tree = app.render({ profile: withSkills });
-  assert.equal(removeSpecialization(tree, "Kitchen"), undefined, "the x removes the chip");
-  assert.equal(sheetRow(tree, "Windows").props.disabled, false, "freeing a slot unlocks the skill's other options");
-});
-
-test("Profile: Update profile is disabled and inert until something actually changes, and re-disables when changes are reverted", async () => {
-  const calls = [];
-  const withSkill = { ...profile, skills: ["Cleaning"], services: ["Other"] };
-  const client = {
-    from: (table) => table === "profile_tags"
-      ? { select: () => ({ eq: async () => ({ data: [{ tag: { id: "t1", service_type: "Cleaning" } }], error: null }) }) }
-      : { update: (payload) => { calls.push(payload); return { eq: () => ({ select: () => ({ single: async () => ({ error: null }) }) }) }; } },
-    rpc: async () => ({ data: null, error: null }),
-  };
-  const app = await component("src/app/profile/page.tsx", "ProfileEditor", {
-    client,
-    mocks: { "@/lib/tags": { loadTagCatalog: async () => ({ Cleaning: [{ id: "t1", name: "Deep Cleaning", service_type: "Cleaning" }, { id: "t2", name: "Kitchen", service_type: "Cleaning" }] }), MAX_PROFILE_TAGS: 8 } },
-  });
-  app.render({ profile: withSkill }); await flush();
-  let tree = app.render({ profile: withSkill });
-  const update = () => button(tree, "Update profile");
-  assert.equal(update().props.disabled, true, "nothing changed yet");
-  const hint = () => nodes(tree, (node) => node.type === "p" && /changes/.test(String(node.props.children)))[0].props.children;
-  assert.equal(hint(), "No changes yet.");
-  await nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-  assert.deepEqual(calls, [], "submitting an unchanged form (e.g. Enter key) saves nothing");
-
-  toggleCategory(skillsList(tree), "Other");
-  tree = app.render({ profile: withSkill });
-  assert.equal(update().props.disabled, false, "a skill change enables it");
-  assert.equal(hint(), "You have unsaved changes.");
-  toggleCategory(skillsList(tree), "Other");
-  tree = app.render({ profile: withSkill });
-  assert.equal(update().props.disabled, true, "reverting the change disables it again");
-
-  editSpecializations(tree).props.onClick();
-  tree = app.render({ profile: withSkill });
-  sheetRow(tree, "Kitchen").props.onClick();
-  tree = app.render({ profile: withSkill });
-  assert.equal(update().props.disabled, false, "a specialization change enables it");
-  sheetRow(tree, "Kitchen").props.onClick();
-  tree = app.render({ profile: withSkill });
-  assert.equal(update().props.disabled, true);
-  specializationSheet(tree).props.onClose();
-  tree = app.render({ profile: withSkill });
-  assert.equal(specializationSheet(tree), undefined, "Done/Escape/backdrop all close via onClose");
-
-  toggleCategory(skillsList(tree), "Other");
-  tree = app.render({ profile: withSkill });
-  assert.equal(update().props.disabled, false, "a skill change enables it");
 });
 
 // ESG-AUTH-004 v1.0: Delete account -> eligibility pre-check -> Outstanding
@@ -1001,39 +647,6 @@ test("Onboarding: if specializations fail to save after the profile saved, the u
   failTags = false;
   button(tree, "Save profile & continue").props.onClick(); await flush();
   assert.deepEqual(finished, ["done"]);
-});
-
-test("Public profile displays specialization tags grouped by skill", async () => {
-  const publicProfile = {
-    id: "helper-1", username: "HelperOne", photo_url: null, skills: ["Cleaning", "Handyman"], wom_count: 4,
-    profile_tags: [
-      { tag: { id: "t1", name: "Deep Cleaning", service_type: "Cleaning" } },
-      { tag: { id: "t2", name: "Plumbing", service_type: "Handyman" } },
-    ],
-  };
-  const client = {
-    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: publicProfile, error: null }) }) }) }),
-    rpc: async () => ({ data: [{ gigs_worked_count: 2, wom_count: 4 }], error: null }),
-  };
-  const app = await component("src/app/profile/[username]/page.tsx", "PublicProfileView", { client });
-  app.render({ username: "HelperOne" }); await flush();
-  const tree = app.render({ username: "HelperOne" });
-  assert.equal(nodes(tree, (node) => node.type === "tag-chip" && node.props.children === "Deep Cleaning").length, 1);
-  assert.equal(nodes(tree, (node) => node.type === "tag-chip" && node.props.children === "Plumbing").length, 1);
-  assert.equal(nodes(tree, (node) => node.props.children === "Specializations").length, 1);
-});
-
-test("Public profile hides Specializations section for a legacy profile with no tags", async () => {
-  const legacyProfile = { id: "helper-2", username: "Legacy", photo_url: null, skills: ["Cleaning"], wom_count: 1, profile_tags: [] };
-  const client = {
-    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: legacyProfile, error: null }) }) }) }),
-    rpc: async () => ({ data: [{ gigs_worked_count: 0, wom_count: 1 }], error: null }),
-  };
-  const app = await component("src/app/profile/[username]/page.tsx", "PublicProfileView", { client });
-  app.render({ username: "Legacy" }); await flush();
-  const tree = app.render({ username: "Legacy" });
-  assert.equal(nodes(tree, (node) => node.props.children === "Specializations").length, 0, "no specialization section for a profile with skills but no tags");
-  assert.equal(nodes(tree, (node) => node.type === "tag-chip").length, 0);
 });
 
 test("Settings: shows username read-only, lets email/phone be edited independently, and updates the password", async () => {
@@ -1596,95 +1209,6 @@ test("Find a Helper matches on category alone when no tag filter is selected, in
   assert.equal(nodes(tree, (node) => node.props.children === "Matching specializations").length, 0, "no partition heading when no tag filter is active");
 });
 
-test("Find a Helper partitions matching specializations from legacy fallback helpers, excluding non-matching specialists", async () => {
-  const catalog = { Cleaning: [
-    { id: "t1", name: "Deep Cleaning", service_type: "Cleaning" },
-    { id: "t2", name: "Kitchen", service_type: "Cleaning" },
-    { id: "t3", name: "Bathroom", service_type: "Cleaning" },
-  ] };
-  const profiles = [
-    { id: "a", username: "HelperA", photo_url: null, skills: ["Cleaning"], wom_count: 3, profile_tags: [{ tag: catalog.Cleaning[0] }] },
-    { id: "b", username: "HelperB", photo_url: null, skills: ["Cleaning"], wom_count: 1, profile_tags: [{ tag: catalog.Cleaning[1] }] },
-    { id: "c", username: "HelperC", photo_url: null, skills: ["Cleaning"], wom_count: 5, profile_tags: [] },
-    { id: "d", username: "HelperD", photo_url: null, skills: ["Cleaning"], wom_count: 0, profile_tags: [{ tag: catalog.Cleaning[2] }] },
-  ];
-  const app = await component("src/app/find-helper/page.tsx", "FindHelper", {
-    client: helperClient(profiles),
-    mocks: { "@/lib/tags": { loadTagCatalog: async () => catalog, ...helperTagsMock } },
-  });
-  app.render(); await flush();
-  let tree = app.render();
-  const chip = (label) => nodes(tree, (node) => node.type === "selection-chip" && node.props.children === label)[0];
-  chip("Cleaning").props.onClick();
-  tree = app.render(); await flush();
-  tree = app.render();
-  tree = pickSpecialization(app, "Deep Cleaning");
-  assert.equal(nodes(tree, (node) => node.props.children === "Matching specializations").length, 1);
-  // JSX interpolation ("Other {category} helpers") splits into an array of parts, not one string.
-  assert.equal(nodes(tree, (node) => Array.isArray(node.props.children) && node.props.children.join("") === "Other Cleaning helpers").length, 1);
-  assert.deepEqual(helperUsernames(tree), ["HelperA", "HelperC"], "matching specialist and legacy fallback shown; non-matching specialist (HelperB, HelperD) excluded entirely");
-});
-
-test("Find a Helper specializations use the profile pattern: chips plus a + Add bottom sheet, removable", async () => {
-  const catalog = { Cleaning: [{ id: "t1", name: "Deep Cleaning", service_type: "Cleaning" }, { id: "t2", name: "Kitchen", service_type: "Cleaning" }] };
-  const profiles = [{ id: "a", username: "HelperA", photo_url: null, skills: ["Cleaning"], wom_count: 1, profile_tags: [{ tag: catalog.Cleaning[0] }] },
-    { id: "b", username: "HelperB", photo_url: null, skills: ["Cleaning"], wom_count: 1, profile_tags: [{ tag: catalog.Cleaning[1] }] }];
-  const app = await component("src/app/find-helper/page.tsx", "FindHelper", {
-    client: helperClient(profiles),
-    mocks: { "@/lib/tags": { loadTagCatalog: async () => catalog, ...helperTagsMock } },
-  });
-  app.render(); await flush();
-  let tree = app.render();
-  nodes(tree, (node) => node.type === "selection-chip" && node.props.children === "Cleaning")[0].props.onClick();
-  tree = app.render(); await flush(); tree = app.render();
-  assert.equal(nodes(tree, (node) => node.type === "selection-chip" && ["Deep Cleaning", "Kitchen"].includes(node.props.children)).length, 0, "options are not an inline wall of selection chips");
-  assert.equal(nodes(tree, (node) => node.props.children === "Specializations (optional)").length, 1);
-  assert.equal(nodes(tree, (node) => node.props.children === "Any specialization.").length, 1, "nothing chosen means any specialization");
-  assert.equal(nodes(tree, (node) => node.type === "option-sheet").length, 0, "sheet is closed until + Add");
-  addSpecializations(tree).props.onClick();
-  tree = app.render();
-  assert.equal(nodes(tree, (node) => node.type === "option-sheet").length, 1);
-  assert.ok(specializationRow(tree, "Deep Cleaning") && specializationRow(tree, "Kitchen"), "every option for the category is listed in the sheet");
-  specializationRow(tree, "Kitchen").props.onClick();
-  tree = app.render();
-  assert.equal(specializationRow(tree, "Kitchen").props["aria-checked"], true);
-  assert.deepEqual(helperUsernames(tree), ["HelperB"]);
-  const remove = nodes(tree, (node) => node.type === "button" && node.props["aria-label"] === "Remove Kitchen")[0];
-  assert.ok(remove, "the chosen specialization shows as a removable chip");
-  remove.props.onClick();
-  tree = app.render();
-  assert.deepEqual(helperUsernames(tree).sort(), ["HelperA", "HelperB"], "removing the chip clears the filter");
-});
-
-test("Find a Helper clears tag selection and re-queries when the category changes", async () => {
-  const cleaningProfiles = [{ id: "a", username: "HelperA", photo_url: null, skills: ["Cleaning"], wom_count: 1, profile_tags: [] }];
-  const otherProfiles = [{ id: "b", username: "HelperB", photo_url: null, skills: ["Other"], wom_count: 2, profile_tags: [] }];
-  const client = helperClient([...cleaningProfiles, ...otherProfiles]);
-  const app = await component("src/app/find-helper/page.tsx", "FindHelper", {
-    client,
-    mocks: { "@/lib/tags": {
-      loadTagCatalog: async () => ({
-        Cleaning: [{ id: "t1", name: "Deep Cleaning", service_type: "Cleaning" }],
-        Other: [{ id: "t2", name: "Errand", service_type: "Other" }],
-      }),
-      ...helperTagsMock,
-    } },
-  });
-  app.render(); await flush();
-  let tree = app.render();
-  const chip = (label) => nodes(tree, (node) => node.type === "selection-chip" && node.props.children === label)[0];
-  chip("Cleaning").props.onClick();
-  tree = app.render(); await flush();
-  tree = app.render();
-  assert.deepEqual(helperUsernames(tree), ["HelperA"]);
-
-  chip("Other").props.onClick();
-  tree = app.render(); await flush();
-  tree = app.render();
-  assert.equal(nodes(tree, (node) => node.type === "selection-chip" && node.props.children === "Deep Cleaning").length, 0, "previous category's tags are gone");
-  assert.deepEqual(helperUsernames(tree), ["HelperB"], "results re-queried for the new category");
-});
-
 const originLocationMock = { loadJourneyLocation: () => ({ text: "Origin", lat: 0, lng: 0 }), haversineKm };
 
 // The distance control is now "Any distance" (checkbox) plus a RadiusSlider (mocked as a
@@ -1753,28 +1277,6 @@ test("Find a Helper distance filter narrows by 5/10/25 km boundaries, excludes h
 
   tree = setDistance(app, tree, 25);
   assert.deepEqual(helperUsernames(tree), ["Near4km", "Mid9km", "Far24km"], "25 km radius adds the 24 km helper but excludes the 26 km one");
-});
-
-test("Find a Helper combines category, tag, and distance filters together", async () => {
-  const catalog = { Cleaning: [{ id: "t1", name: "Deep Cleaning", service_type: "Cleaning" }] };
-  const profiles = [
-    { id: "a", username: "NearSpecialist", photo_url: null, skills: ["Cleaning"], wom_count: 1, public_lat: 0.01, public_lng: 0, profile_tags: [{ tag: catalog.Cleaning[0] }] },
-    { id: "b", username: "FarSpecialist", photo_url: null, skills: ["Cleaning"], wom_count: 1, public_lat: 1, public_lng: 0, profile_tags: [{ tag: catalog.Cleaning[0] }] },
-    { id: "c", username: "NearLegacy", photo_url: null, skills: ["Cleaning"], wom_count: 1, public_lat: 0.02, public_lng: 0, profile_tags: [] },
-  ];
-  const app = await component("src/app/find-helper/page.tsx", "FindHelper", {
-    client: helperClient(profiles),
-    mocks: { "@/lib/tags": { loadTagCatalog: async () => catalog, ...helperTagsMock }, "@/lib/location": originLocationMock },
-  });
-  app.render(); await flush();
-  let tree = app.render();
-  const chip = (label) => nodes(tree, (node) => node.type === "selection-chip" && node.props.children === label)[0];
-  chip("Cleaning").props.onClick();
-  tree = app.render(); await flush();
-  tree = app.render();
-  tree = pickSpecialization(app, "Deep Cleaning");
-  tree = setDistance(app, tree, 10);
-  assert.deepEqual(helperUsernames(tree), ["NearSpecialist", "NearLegacy"], "within radius: matching specialist first, legacy fallback still included; far specialist (111 km away) and radius-excluded helpers are gone");
 });
 
 // ---------------------------------------------------------------------------
@@ -2234,38 +1736,6 @@ test("AuthGuard retains the same loaded child slot on background refresh failure
   app.auth.profile = null;
   assert.equal(nodes(app.render({ children: child }), (node) => node === child).length, 0);
 });
-
-for (const fails of [false, true]) {
-  test(`normal profile save ${fails ? "surfaces failure" : "persists only editable fields without setup"}`, async () => {
-    const updates = [];
-    const client = { from(table) {
-      if (table === "profile_tags") return { select: () => ({ eq: async () => ({ data: [], error: null }) }) };
-      assert.equal(table, "profiles");
-      return { update(payload) {
-        updates.push(payload);
-        return { eq(field, id) {
-          assert.equal(field, "id"); assert.equal(id, user.id);
-          return { select: () => ({ single: async () => ({ error: fails ? new Error("denied") : null }) }) };
-        } };
-      } };
-    }, rpc: async () => ({ data: null, error: null }) };
-    const app = await component("src/app/profile/page.tsx", "ProfileEditor", { client });
-    app.render({ profile }); await flush();
-    let tree = app.render({ profile });
-    // The test harness's default "@/lib/services" mock only offers Cleaning/Other.
-    const chip = (label) => nodes(tree, (node) => node.type === "selection-chip" && node.props.children === label)[0];
-    chip("Other").props.onClick(); // the first "Other" chip belongs to the skills group
-    tree = app.render({ profile });
-    await nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-    tree = app.render({ profile });
-    assert.deepEqual(JSON.parse(JSON.stringify(updates)), [{ skills: ["Cleaning", "Other"], services: ["Other"] }]);
-    assert.equal(nodes(tree, (node) => node.props.role === "status").length, fails ? 0 : 1);
-    assert.equal(nodes(tree, (node) => node.props.role === "alert").length, fails ? 1 : 0);
-    app.auth.profileError = "Refresh failed";
-    tree = app.render({ profile: { ...profile, username: "Server123" } });
-    assert.ok(chip("Other"), "unrelated background refresh failure does not blow away the unsaved skill selection");
-  });
-}
 
 test("Post category chips select Cleaning, submit its unchanged value, and restore pending selection", async () => {
   const calls = [], values = new Map();
@@ -3323,18 +2793,6 @@ test("Find a Helper: a Yard Work helper with no profile_tags and no public locat
   assert.equal(nodes(tree, (node) => node.props.children === "Matching specializations").length, 0, "no specialization filter is applied unless one is selected");
   assert.deepEqual(queries.map((query) => query.table), ["public_profiles", "profile_tags"]);
   assert.equal(queries[0].columns, "*", "public_profiles is queried without embedding profile_tags");
-});
-
-test("Find a Helper filters the JSONB skills column with a JSON containment value, never a PostgreSQL array literal", async () => {
-  const filters = [];
-  const { tree } = await yardWorkHelperPage([noTagsNoLocationHelper], [], filters);
-  assert.deepEqual(filters, ["skills=cs.[\"Yard Work\"]"], "exact PostgREST filter sent for category Yard Work");
-  assert.doesNotMatch(filters[0], /cs.{/, "must not be the array form cs.{Yard Work}");
-  assert.deepEqual(helperUsernames(tree), ["AccountB"], "the helper is returned, not a load error");
-  assert.equal(nodes(tree, (node) => node.props.role === "alert").length, 0);
-  // The harness rejects the array form exactly as the hosted jsonb column does.
-  assert.equal(skillsContains([], [], "skills", ["Yard Work"]).error.code, "22P02");
-  assert.equal(skillsContains([], [], "skills", JSON.stringify(["Yard Work"])).error, null);
 });
 
 test("Find a Helper: a helper without public coordinates shows for Any distance and is excluded for 5, 10 and 25 km", async () => {
@@ -4605,60 +4063,6 @@ async function openProfileForSave({ profileFields = {}, updateResult = { error: 
   const submit = async () => { await nodes(app.render(props), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} }); return app.render(props); };
   return { app, props, updates, submit };
 }
-
-test("Profile Save: an ordinary skills change does not write, and so cannot overwrite, the OTHER text columns", async () => {
-  const { app, props, updates, submit } = await openProfileForSave();
-  toggleCategory(skillsList(app.render(props)), "Handyman");
-  await submit();
-  assert.deepEqual(updates, [{ skills: ["Cleaning", "Handyman"], services: ["Other"] }], "the stored OTHER service text is preserved by omission");
-});
-
-test("Profile Save: choosing OTHER and typing the text saves exactly that text, trimmed, for skills and for services", async () => {
-  const skill = await openProfileForSave({ profileFields: { services: ["Handyman"], services_other_text: null } });
-  toggleCategory(skillsList(skill.app.render(skill.props)), "Other");
-  skillsList(skill.app.render(skill.props)).props.setOtherText("  Piano tuning ");
-  const skillTree = await skill.submit();
-  assert.deepEqual(skill.updates, [{ skills: ["Cleaning", "Other"], services: ["Handyman"], skills_other_text: "Piano tuning" }]);
-  assert.equal(nodes(skillTree, (node) => node.props.role === "alert").length, 0);
-
-  const service = await openProfileForSave();
-  servicesList(service.app.render(service.props)).props.setOtherText("Dog and cat walking");
-  await service.submit();
-  assert.deepEqual(service.updates, [{ skills: ["Cleaning"], services: ["Other"], services_other_text: "Dog and cat walking" }], "an edit to the text alone is saved, not discarded");
-});
-
-test("Profile Save: unticking OTHER clears its stored text, and leftover typed text is not an unsaved change", async () => {
-  const { app, props, updates, submit } = await openProfileForSave();
-  const hint = () => textOf(nodes(app.render(props), (node) => node.type === "p" && /unsaved changes|No changes yet/.test(textOf(node)))[0]);
-  assert.equal(hint(), "No changes yet.");
-  toggleCategory(servicesList(app.render(props)), "Other");
-  assert.equal(hint(), "You have unsaved changes.");
-  await submit();
-  assert.deepEqual(updates, [{ skills: ["Cleaning"], services: [], services_other_text: null }], "the stored text is cleared with the selection");
-  // Typing text while OTHER is not selected must not enable the button.
-  const idle = await openProfileForSave({ profileFields: { services: ["Handyman"], services_other_text: null } });
-  servicesList(idle.app.render(idle.props)).props.setOtherText("typed but OTHER is not selected");
-  assert.equal(button(idle.app.render(idle.props), "Update profile").props.disabled, true);
-});
-
-test("Profile Save: OTHER without its text is still refused in the page, before anything is sent", async () => {
-  const { app, props, updates, submit } = await openProfileForSave({ profileFields: { services: ["Handyman"], services_other_text: null } });
-  toggleCategory(skillsList(app.render(props)), "Other");
-  const tree = await submit();
-  assert.deepEqual(updates, []);
-  assert.match(textOf(nodes(tree, (node) => node.props.role === "alert")[0]), /Specify your OTHER skill/);
-});
-
-test("Profile Save: a permission refusal is explained as a permission problem, not as 'sign in again'", async () => {
-  const denied = await openProfileForSave({ updateResult: { error: { code: "42501", message: "permission denied for table profiles" } } });
-  toggleCategory(skillsList(denied.app.render(denied.props)), "Handyman");
-  const tree = await denied.submit();
-  const alert = textOf(nodes(tree, (node) => node.props.role === "alert")[0]);
-  assert.match(alert, /don't have permission/);
-  assert.doesNotMatch(alert, /sign in/i);
-  assert.equal(nodes(tree, (node) => node.props.role === "status").length, 0, "no success message");
-  assert.match(textOf(nodes(tree, (node) => node.type === "p" && /unsaved changes/.test(textOf(node)))[0]), /unsaved changes/, "still unsaved");
-});
 
 test("friendlyError: 42501 is a permission message unless our own function says authentication is required; other mappings are unchanged", () => {
   const { friendlyError, rpcActionError } = journeyLib;
@@ -6905,12 +6309,12 @@ test("DEF-010: the categorized services screen scrolls (nothing clips or fixes i
   assert.doesNotMatch(page, /CategoryList/);
 });
 
-test("DEF-011: My Profile shows the saved categorized selections, and the retired flat lists only for members who still have entries in them", async () => {
+test("DEF-011: My Profile shows the saved categorized selections, and none of the retired flat lists", async () => {
   const source = await readFile(new URL("../src/app/profile/page.tsx", import.meta.url), "utf8");
   assert.match(source, /<SavedServices userId=\{profile\.id\} \/>/);
-  assert.match(source, /profile\.skills\.length > 0 \|\| profile\.services\.length > 0\) && <form/);
+  assert.doesNotMatch(source, /CategoryList|set_helper_tags|profile\.skills/, "the old flat lists, which still offered retired categories, are gone");
   const publicPage = await readFile(new URL("../src/app/profile/[username]/page.tsx", import.meta.url), "utf8");
-  assert.match(publicPage, /profile\.skills\.length > 0 && offered\.length === 0/, "old Skills chips never sit beside the new offered services");
+  assert.match(publicPage, /skills: await offeredCategories\(supabase, data\.id\)/, "a public profile shows only what is offered now");
 });
 
 test("DEF-011: SavedServices lists exactly the saved OFFER and NEED selections, and says so when there are none", async () => {
@@ -7098,4 +6502,38 @@ test("DEF-014: opening Services or Saved Services brings the account up to date 
   }
   await serviceSyncLib.syncMyServiceSelections({ rpc: () => { throw new Error("offline"); } });
   await serviceSyncLib.syncMyServiceSelections({});
+});
+
+// ---- DEF-015: eligibility comes from selected services, in the 20 gig categories ----
+const offersFor = async (calls, rows) => {
+  const source = await readFile(new URL("../src/lib/helper-offers.ts", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const loaded = { exports: {} };
+  const names = serviceCatalogLib.CATALOG.map((c) => c.name);
+  runInNewContext(`(function(require, module, exports) { ${code}\n})`, {})((id) => ({
+    "@/lib/service-catalog": serviceCatalogLib,
+    "@/lib/services": { categoryIdFor: (name) => serviceCatalogLib.CATALOG.find((c) => c.name === name)?.id ?? null, SERVICE_TYPES: names },
+  })[id], loaded, loaded.exports);
+  const client = {
+    rpc: async (name, args) => { calls.push([name, args]); return { data: rows[name] ?? [], error: null }; },
+    from: () => ({ select: () => ({ in: async (_column, ids) => ({ data: ids.map((id) => ({ id, username: id, skills: ["Cleaning"] })), error: null }) }) }),
+  };
+  return { lib: loaded.exports, client };
+};
+
+test("DEF-015: a helper's categories come from selected services, without retired or verification-only ones", async () => {
+  const { lib, client } = await offersFor([], { get_public_offered_services: [
+    { service_id: "c08s01" }, { service_id: "c16s07" }, { service_id: "c23s01" }, { service_id: "c01s01" },
+  ] });
+  assert.deepEqual([...await lib.offeredCategories(client, "h")], ["Home Cleaning & Housekeeping", "Pet Care & Animal Services"]);
+});
+
+test("DEF-015: helper search matches by category id on selections, never old profile skills, and never yourself", async () => {
+  const calls = [];
+  const { lib, client } = await offersFor(calls, { find_providers_by_service: [{ provider_id: "me" }, { provider_id: "h" }], get_public_offered_services: [{ service_id: "c08s01" }] });
+  const rows = await lib.helpersInCategory(client, "Pet Care & Animal Services", "me");
+  assert.deepEqual([...rows.map((row) => row.id)], ["h"]);
+  assert.deepEqual([...rows[0].skills], ["Pet Care & Animal Services"], "the old 'Cleaning' skill is replaced");
+  assert.equal(JSON.stringify(calls[0]), JSON.stringify(["find_providers_by_service", { p_level: "category", p_id: "c08" }]));
+  assert.deepEqual([...await lib.helpersInCategory(client, "Cleaning")], [], "an old category matches nobody");
 });

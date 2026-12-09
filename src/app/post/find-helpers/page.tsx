@@ -14,8 +14,10 @@ import { formatMoney } from "@/lib/money";
 import { priceLabel } from "@/lib/helper-request";
 import { haversineKm } from "@/lib/location";
 import { withProfileTags } from "@/lib/tags";
+import { helpersInCategory } from "@/lib/helper-offers";
+import { categoryIdFor } from "@/lib/services";
 import { loadSkippedProviderIds, markProviderSkipped } from "@/lib/swipe";
-import type { Gig, PublicProfile, PublicProfileWithTags } from "@/lib/database.types";
+import type { Gig, PublicProfileWithTags } from "@/lib/database.types";
 
 const DEFAULT_RADIUS_KM = 10;
 
@@ -73,16 +75,15 @@ function FindHelpersInner() {
     setLoading(true);
     setError(null);
     Promise.all([
-      supabase.from("public_profiles").select("*").contains("skills", JSON.stringify([gig.service_type])).neq("id", user.id),
+      helpersInCategory(supabase, gig.service_type, user.id),
       supabase.from("direct_requests").select("provider_id").eq("gig_id", gig.id).in("state", ["pending", "interested"]),
-    ]).then(async ([profilesRes, requestsRes]) => {
-      if (profilesRes.error) throw profilesRes.error;
+    ]).then(async ([profiles, requestsRes]) => {
       if (requestsRes.error) throw requestsRes.error;
       // Avoid re-contacting a provider who already has an active request on this gig (spec
       // section 9) -- excluded here, server-side, so it holds even in a brand-new session,
       // not just via the client-only skip list below.
       const alreadyRequested = new Set((requestsRes.data as { provider_id: string }[] | null ?? []).map((row) => row.provider_id));
-      const eligible = ((profilesRes.data as PublicProfile[] | null) ?? []).filter((profile) => !alreadyRequested.has(profile.id));
+      const eligible = profiles.filter((profile) => !alreadyRequested.has(profile.id));
       return withProfileTags(supabase, eligible);
     }).then((rows) => {
       if (!active) return;
@@ -180,7 +181,9 @@ function FindHelpersInner() {
       {loading && <p className="text-neutral-500">Loading nearby helpers…</p>}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && totalCount === 0 && (
-        <p className="text-neutral-500">No helpers found for {gig.service_type} yet. Try widening the radius.</p>
+        <p className="text-neutral-500">{categoryIdFor(gig.service_type)
+          ? `No helpers found for ${gig.service_type} yet. Try widening the radius.`
+          : `${gig.service_type} is an older category, so helpers can't be matched to it. Post this gig again under a current category.`}</p>
       )}
       {!loading && !error && totalCount > 0 && !current && (
         <p className="text-neutral-500">That&apos;s everyone nearby for now. Check My Gigs to see who you&apos;ve sent this to, or widen the radius above.</p>
