@@ -13,6 +13,7 @@ import { loadJourneyLocation, reverseGeocodeGeneralArea } from "@/lib/location";
 import { resolveAreaQuery } from "@/lib/area-lookup";
 import { postcodeCandidates } from "@/lib/zip-location";
 import type { AreaMatch } from "@/lib/area-search";
+import { offeredCategories } from "@/lib/helper-offers";
 import { SERVICE_TYPES } from "@/lib/services";
 import { CURRENCY } from "@/lib/money";
 import { PRICE_CHOICES, requestUsername, requestableCategories } from "@/lib/helper-request";
@@ -189,14 +190,15 @@ function PostGigForm() {
   useEffect(() => {
     if (!helperId && !helperUsername) return;
     let active = true;
-    const base = supabase.from("public_profiles").select("id,username,skills");
-    (helperId ? base.eq("id", helperId) : base.eq("username", helperUsername!)).maybeSingle().then(({ data, error: lookupError }) => {
+    const base = supabase.from("public_profiles").select("id,username");
+    (helperId ? base.eq("id", helperId) : base.eq("username", helperUsername!)).maybeSingle().then(async ({ data, error: lookupError }) => {
       if (!active) return;
-      const row = data as { id: string; username: string; skills: string[] | null } | null;
+      const row = data as { id: string; username: string } | null;
       if (lookupError) { setLookup({ state: "error", message: "Couldn't load that helper. Check your connection and try again." }); return; }
       if (!row) { setLookup({ state: "error", message: "That helper couldn't be found." }); return; }
       if (row.id === user!.id) { setLookup({ state: "error", message: "You can't send a request to yourself." }); return; }
-      const categories = requestableCategories(row.skills, SERVICE_TYPES);
+      const categories = requestableCategories(await offeredCategories(supabase, row.id), SERVICE_TYPES);
+      if (!active) return;
       if (categories.length === 0) { setLookup({ state: "error", message: `@${row.username} hasn't listed a service you can request yet.` }); return; }
       setLookup({ state: "ready", helper: { id: row.id, username: row.username, categories } });
       // The helper only does what they offer: start on the category that was searched for, if any.
@@ -230,7 +232,7 @@ function PostGigForm() {
         setPrivateAddress(draft.privateAddress);
         setUploadedPhoto(draft.photoUrl);
         // A private request keeps the helper's own categories; otherwise copy the category and its tags.
-        if (!helperUsername) { setServiceType(draft.serviceType); setTagIds(draft.tagIds); }
+        if (!helperUsername && SERVICE_TYPES.includes(draft.serviceType)) { setServiceType(draft.serviceType); setTagIds(draft.tagIds); }
         setRepost({ state: "ready", title: gig.title });
       } catch {
         if (active) setRepost({ state: "error", message: "Couldn't load that gig. Check your connection and try again." });

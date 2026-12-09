@@ -6,6 +6,7 @@ import { servicesStepHref, safeNext, setupDestination, registrationError, passwo
 import { generalAreaLabel } from "../src/lib/geocoding.ts";
 import { posterSection, helperSection, helperBadge, proposalCountLabel, timeAgo } from "../src/lib/my-gigs.ts";
 import { SERVICE_TYPES } from "../src/lib/services.ts";
+import { CATALOG } from "../src/lib/service-catalog.ts";
 
 for (const value of [null, "https://evil.invalid", "//evil.invalid", "javascript:alert(1)", "/\\evil.invalid", "/%2f/evil.invalid", "/%255c%255cevil.invalid", "/post\n", "/auth/callback", "/onboarding", "/unknown", "/post?x=%0aevil", "/post?x=%ZZ"]) {
   test(`unsafe or cyclic destination rejected: ${JSON.stringify(value)}`, () => assert.equal(safeNext(value), "/"));
@@ -126,10 +127,25 @@ test("/messages and My Gigs deep links survive sign-in via next", () => {
   assert.equal(safeNext("/gigs/12345678-1234-1234-1234-123456789012#proposals"), "/gigs/12345678-1234-1234-1234-123456789012#proposals");
   assert.equal(safeNext("/messages/../../evil"), "/");
 });
-test("existing catalog retained", () => assert.deepEqual(SERVICE_TYPES, [
+// The categories used before ESG-DEF-015. Older migrations and old gigs still carry them.
+const LEGACY_TYPES = [
   "Moving Help", "Cleaning", "Handyman", "Furniture Assembly", "Yard Work", "Delivery / Pickup",
   "Errands", "Auto Help", "Tech Help", "Pet Care", "Cooking / Catering", "Tutoring", "Event Help", "Other",
-]));
+];
+test("DEF-015: gig categories are the 20 active catalog categories, with nothing retired", () => {
+  assert.equal(SERVICE_TYPES.length, 20);
+  assert.deepEqual(SERVICE_TYPES, CATALOG.map((category) => category.name));
+  assert.equal(SERVICE_TYPES.some((name) => /Cooking|Senior|Agricultural/.test(name)), false);
+});
+test("DEF-015: migration 0047 allows only enabled catalog categories, matches helpers on OFFER selections, and deletes nothing", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000047_gig_categories_catalog.sql", import.meta.url), "utf8");
+  const check = sql.match(/add constraint tags_service_type_check check \(\s*service_type = any\(array\[([\s\S]+?)\]\)/)[1];
+  const allowed = [...check.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1].replaceAll("''", "'"));
+  assert.deepEqual(allowed, [...LEGACY_TYPES, ...SERVICE_TYPES]);
+  assert.match(sql, /service_categories c where c\.name = p_service_type and c\.enabled/);
+  assert.match(sql, /s\.selection_type = 'OFFER'[\s\S]+not sv\.requires_verification/);
+  assert.doesNotMatch(sql, /delete from|drop table|truncate/i);
+});
 // 20240101000011 is the current authoritative source for these four server-side copies
 // of the catalog (create_gig, save_onboarding, validate_profile_edit, tags' CHECK
 // constraint) -- earlier migrations (0004/0006/0010) are frozen history and
@@ -139,7 +155,7 @@ test("database validation uses the same approved catalog", async () => {
   const catalogs = [...sql.matchAll(/array\[\s*('Moving Help'[^\]]+)\]/g)];
   assert.equal(catalogs.length, 4, "create_gig, save_onboarding, validate_profile_edit, and the tags CHECK constraint");
   for (const [, catalog] of catalogs) {
-    assert.deepEqual(catalog.split(",").map((label) => label.trim().slice(1, -1)), [...SERVICE_TYPES]);
+    assert.deepEqual(catalog.split(",").map((label) => label.trim().slice(1, -1)), LEGACY_TYPES);
   }
 });
 test("seeded tag catalog only uses approved categories and excludes scheduling/location terms", async () => {
@@ -147,7 +163,7 @@ test("seeded tag catalog only uses approved categories and excludes scheduling/l
   const seed = sql.match(/insert into public\.tags \(service_type, name\) values\n([\s\S]+?)\non conflict/)[1];
   const rows = [...seed.matchAll(/\('([^']+)','([^']+)'\)/g)].map(([, category, name]) => ({ category, name }));
   assert.ok(rows.length > 0);
-  for (const { category } of rows) assert.ok(SERVICE_TYPES.includes(category), `unexpected category: ${category}`);
+  for (const { category } of rows) assert.ok([...LEGACY_TYPES, "Delivery"].includes(category), `unexpected category: ${category}`);
   const excluded = ["Weekend", "Same-Day", "Seasonal", "Local", "Long Distance"];
   for (const { name } of rows) assert.ok(!excluded.includes(name), `excluded scheduling/location term used as a tag: ${name}`);
 });
