@@ -6481,17 +6481,17 @@ test("Services screen: saving writes only the active list, with its revision; fa
   let attempt = 0;
   const sel = await openSelector({ revisions: { OFFER: 4, NEED: 9 }, saveResult: () => (++attempt === 1 ? { ok: false, error: "Couldn't save your services. Check your connection and try again." } : { ok: true, revision: 5 }) });
   const tree = await drillTo(sel, "Pet Care & Animal Services", "Dog Walking");
-  checkboxOf(tree, "Daily walks").props.onChange({ target: { checked: true } });
+  checkboxOf(tree, "15-minute walk").props.onChange({ target: { checked: true } });
   assert.match(textOf(tabs(sel.render())[0]), /unsaved/);
   await textButton(sel.render(), "Save to Services to Make Money").props.onClick(); await flush();
-  assert.deepEqual(sel.saves[0], ["OFFER", { subserviceIds: ["c08s01u01"], custom: [] }, 4], "only OFFER, with the revision it was loaded at");
+  assert.deepEqual(sel.saves[0], ["OFFER", { subserviceIds: ["c08s01u05"], custom: [] }, 4], "only OFFER, with the revision it was loaded at");
   assert.match(textOf(nodes(sel.render(), (node) => node.props.role === "alert")[0]), /Couldn't save your services/);
-  assert.equal(checkboxOf(sel.render(), "Daily walks").props.checked, true, "the edit is kept after a failed save");
+  assert.equal(checkboxOf(sel.render(), "15-minute walk").props.checked, true, "the edit is kept after a failed save");
   await textButton(sel.render(), "Retry").props.onClick(); await flush();
   assert.equal(sel.saves.length, 2, "retry sends it again");
   assert.match(textOf(nodes(sel.render(), (node) => node.props.role === "status")[0]), /Saved Services to Make Money/);
   assert.doesNotMatch(textOf(tabs(sel.render())[0]), /unsaved/);
-  checkboxOf(sel.render(), "Group walks").props.onChange({ target: { checked: true } });
+  checkboxOf(sel.render(), "Group walking").props.onChange({ target: { checked: true } });
   await textButton(sel.render(), "Save to Services to Make Money").props.onClick(); await flush();
   assert.equal(sel.saves[2][2], 5, "the next save carries the revision the last one returned");
 });
@@ -6534,10 +6534,10 @@ test("Services screen: registration can be completed with nothing chosen, and Sk
   textButton(skip.render(), "Skip for now").props.onClick();
   assert.deepEqual([skip.events, skip.confirms], [["skip"], []], "no edits, no warning");
   const tree = await drillTo(skip, "Pet Care & Animal Services", "Dog Walking");
-  checkboxOf(tree, "Daily walks").props.onChange({ target: { checked: true } });
+  checkboxOf(tree, "15-minute walk").props.onChange({ target: { checked: true } });
   const refused = await openSelector({ confirm: false });
   const t2 = await drillTo(refused, "Pet Care & Animal Services", "Dog Walking");
-  checkboxOf(t2, "Daily walks").props.onChange({ target: { checked: true } });
+  checkboxOf(t2, "15-minute walk").props.onChange({ target: { checked: true } });
   textButton(refused.render(), "Skip for now").props.onClick();
   assert.deepEqual(refused.events, [], "declining the warning stays on the page");
   assert.match(refused.confirms[0], /without saving/);
@@ -6549,7 +6549,7 @@ test("Services screen: on the profile (not registration) there is no Skip, and a
   textButton(sel.render(), "Review").props.onClick();
   assert.ok(textButton(sel.render(), "Save changes"));
   textButton(sel.render(), "Keep editing").props.onClick();
-  const tree = await drillTo(sel, "Plumbing, Electrical & HVAC", "Licensed Plumbing Work");
+  const tree = await drillTo(sel, "Plumbing, Electrical & HVAC", "Specialized Mechanical");
   assert.match(textOf(nodes(tree, (node) => node.props.role === "note")[0]), /won't show up in helper search until it is verified/);
   const ordinary = await drillTo(sel, "Catalog", null).then(() => drillTo(sel, "Pet Care & Animal Services", "Dog Walking"));
   assert.equal(nodes(ordinary, (node) => node.props.role === "note").length, 0);
@@ -6562,22 +6562,22 @@ test("OfferedServices: shows what a member offers grouped by category and servic
     { service_id: "c12s05", subservice_id: "c12s05u02", custom_text: null },
     { service_id: "c12s05", subservice_id: "c12s05u06", custom_text: null },
     { service_id: "c12s05", subservice_id: null, custom_text: "Accessibility audits" },
-    { service_id: "c08s01", subservice_id: "c08s01u01", custom_text: null },
+    { service_id: "c08s01", subservice_id: "c08s01u05", custom_text: null },
   ] });
   const section = nodes(tree, (node) => node.props["aria-label"] === "Services offered")[0];
   assert.ok(section);
   const text = textOf(section);
-  assert.match(text, /Pet Care & Animal Services.*Dog Walking: Daily walks/);
+  assert.match(text, /Pet Care & Animal Services.*Dog Walking: 15-minute walk/);
   assert.match(text, /Technology & Electronics.*App & Software Testing: Mobile App Testing \(iOS \/ Android\) · Game Testing · Other: Accessibility audits/);
 });
 
 test("OfferedServices: licensed services are not advertised on a public profile until they are verified", async () => {
   const app = await component("src/components/OfferedServices.tsx", "OfferedServices", {});
-  const onlyLicensed = app.render({ rows: [{ service_id: "c16s04", subservice_id: "c16s04u01", custom_text: null }] });
-  assert.equal(onlyLicensed, null, "Licensed Plumbing Work alone shows nothing");
-  const mixed = textOf(app.render({ rows: [{ service_id: "c16s04", subservice_id: "c16s04u01", custom_text: null }, { service_id: "c16s01", subservice_id: "c16s01u01", custom_text: null }] }));
-  assert.match(mixed, /Minor Plumbing Fixes/);
-  assert.doesNotMatch(mixed, /Licensed Plumbing Work/);
+  const onlyLicensed = app.render({ rows: [{ service_id: "c16s07", subservice_id: "c16s07u01", custom_text: null }] });
+  assert.equal(onlyLicensed, null, "Plumbing alone shows nothing");
+  const mixed = textOf(app.render({ rows: [{ service_id: "c16s07", subservice_id: "c16s07u01", custom_text: null }, { service_id: "c16s10", subservice_id: "c16s10u01", custom_text: null }] }));
+  assert.match(mixed, /Appliance Services/);
+  assert.doesNotMatch(mixed, /Plumbing(?!,)/);
 });
 
 test("Public profile passes a member's offered services to the profile, ignoring rows that are not offered-service rows", async () => {
