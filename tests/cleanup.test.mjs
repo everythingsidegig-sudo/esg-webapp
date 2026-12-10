@@ -6537,3 +6537,28 @@ test("DEF-015: helper search matches by category id on selections, never old pro
   assert.equal(JSON.stringify(calls[0]), JSON.stringify(["find_providers_by_service", { p_level: "category", p_id: "c08" }]));
   assert.deepEqual([...await lib.helpersInCategory(client, "Cleaning")], [], "an old category matches nobody");
 });
+
+test("a token_hash email link verifies without the requesting browser's code verifier and continues registration", async () => {
+  for (const failure of [null, { code: "otp_expired" }]) {
+    const calls = [], destinations = [];
+    const app = await component("src/app/auth/callback/page.tsx", "CallbackInner", {
+      client: {
+        auth: {
+          verifyOtp: async (args) => { calls.push(args); return { error: failure }; },
+          exchangeCodeForSession: async () => { throw new Error("Exchange must not run"); },
+          getSession: async () => ({ data: { session: { user } }, error: null }),
+        },
+        rpc: async () => ({ data: { onboarding_completed_at: null } }),
+      },
+      globals: { window: {
+        location: { href: "http://localhost:3001/auth/callback?flow=register&token_hash=test-hash&type=email" },
+        history: { replaceState() {} },
+      } },
+      mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams("flow=register"), useRouter: () => ({ replace: (url) => destinations.push(url) }) } },
+    });
+    app.render(); await flush(); await flush();
+    assert.equal(JSON.stringify(calls), JSON.stringify([{ token_hash: "test-hash", type: "email" }]));
+    assert.deepEqual(destinations, failure ? [] : ["/auth/register"]);
+    assert.equal(nodes(app.render(), (node) => node.props.role === "alert").length, failure ? 1 : 0);
+  }
+});

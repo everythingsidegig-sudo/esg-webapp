@@ -26,7 +26,15 @@ function CallbackInner() {
         throw new Error("This verification link is invalid or expired. Request a new link by registering again, or sign in if already verified.");
       }
       const code = url.searchParams.get("code");
-      if (code) {
+      // A link carrying the token itself works in any browser or device; a "?code=" link only works
+      // in the browser that asked for it. See "Email links" in README.md for the template.
+      const tokenHash = url.searchParams.get("token_hash");
+      if (tokenHash) {
+        if (exchange?.code !== tokenHash) exchange = { code: tokenHash, promise: supabase.auth.verifyOtp({ token_hash: tokenHash, type: "email" }).then(({ error }) => {
+          if (error) throw new Error("This verification link is invalid or expired. Request a new link by registering again, or sign in if already verified.");
+        }) };
+        await exchange.promise;
+      } else if (code) {
         if (exchange?.code !== code) exchange = { code, promise: supabase.auth.exchangeCodeForSession(code).then(({ error }) => {
           if (error) throw new Error("This link could not be verified. It may have expired, already been used, or been opened in a different browser. Try signing in or request a new confirmation link.");
         }) };
