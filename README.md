@@ -22,6 +22,19 @@ Stack: Next.js (App Router) + Tailwind, Supabase (Postgres + Auth + Storage + Re
    (`https://your-app.vercel.app/auth/callback`) to the Redirect URLs allowlist.
 5. Under **Project Settings → API**, copy the **Project URL** and the **anon public key**.
 
+### Email links
+
+So the verification email works when opened in a different browser or device (for example a phone's
+mail app), point both **Authentication → Emails → Confirm signup** and **Magic Link** at the token
+itself instead of `{{ .ConfirmationURL }}`:
+
+```html
+<a href="{{ .SiteURL }}/auth/callback?flow=register&token_hash={{ .TokenHash }}&type=email">Verify your email</a>
+```
+
+**Site URL** (under URL Configuration) must be the deployed app's address. Deploy the app before
+changing the templates.
+
 ## 2. Configure environment variables
 
 Copy `.env.local.example` to `.env.local` and fill in the two values from step 1.5:
