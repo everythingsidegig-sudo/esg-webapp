@@ -77,7 +77,9 @@ function RegisterInner() {
     setUsername(saved.username); setPhotoUrl(saved.photoUrl); setPhone(saved.phone); setStep(saved.step);
   }, [loading, user]);
 
-  if (loading || !user || profile?.onboarding_completed_at) return <p className="text-center text-neutral-500">Loading…</p>;
+  // Not while the account was only just created here: the saved profile is then complete, but the
+  // Account Created screen and the services step still have to be shown.
+  if (loading || !user || (profile?.onboarding_completed_at && step !== "created")) return <p className="text-center text-neutral-500">Loading…</p>;
   // Narrowed once here: TS control-flow narrowing doesn't cross into the
   // closures defined below, even though they only ever run after this guard.
   const safeUser = user;
@@ -162,8 +164,9 @@ function RegisterInner() {
       if (completeError) throw completeError;
       justCreated.current = true;
       writeProgress(null);
-      await refreshProfile();
       goTo("created");
+      // The account is saved; refreshing the profile must not hold the screen on "Creating account…".
+      void refreshProfile().catch(() => {});
     } catch (error) {
       setError(friendlyError(error, "Couldn't create your account. Please try again."));
     } finally {

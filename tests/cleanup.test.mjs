@@ -6594,3 +6594,23 @@ test("Sign Up: after the email is sent, the code typed on this screen verifies o
   await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
   assert.deepEqual(rejected, [], "a non-numeric code is refused without calling the server");
 });
+
+test("Create Account shows Account Created once the profile is saved, instead of sticking on Loading", async () => {
+  const store = new Map([["esg:register-progress", JSON.stringify({ userId: "test-user", step: "terms", username: "Newmember1", photoUrl: "https://x.test/p.jpg", phone: "" })]]);
+  const destinations = [];
+  const app = await component("src/app/auth/register/page.tsx", "RegisterInner", {
+    client: { rpc: async () => ({ error: null }) },
+    storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) },
+    mocks: { "next/navigation": { useRouter: () => ({ replace: (to) => destinations.push(to) }) } },
+  });
+  app.auth.profile = { ...profile, onboarding_completed_at: null };
+  app.auth.refreshProfile = async () => { app.auth.profile = { ...profile, onboarding_completed_at: "2026-12-18" }; };
+  app.render(); await flush();
+  let tree = app.render();
+  nodes(tree, (n) => n.props.type === "checkbox")[0].props.onChange({ target: { checked: true } });
+  tree = app.render();
+  await button(tree, "Create Account").props.onClick(); await flush();
+  tree = app.render();
+  assert.equal(nodes(tree, (n) => n.type === "h1").map(textOf)[0], "Account Created");
+  assert.deepEqual(destinations, [], "no bounce to Home before the services step");
+});
