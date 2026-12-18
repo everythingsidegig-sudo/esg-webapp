@@ -8,9 +8,9 @@ import { useAuth } from "@/lib/auth-context";
 import { friendlyError } from "@/lib/journey";
 
 // ESG-AUTH-002 v0.5 screens 2-3: Registration Email -> Check Your Email.
-// Email verification is link-based (BR-REG-003) -- no OTP here. A verified
-// click lands on /auth/callback?flow=register, which continues at
-// /auth/register (Username onward). No `next` is threaded through
+// The email carries a link (BR-REG-003) and the same message's code. The code is the dependable
+// route: it needs no redirect and works on any device or browser, so the member types it here.
+// A verified link lands on /auth/callback?flow=register. Both continue at /auth/register (Username onward). No `next` is threaded through
 // registration: §13 is explicit that Registration never restores a prior
 // protected journey, it always ends at Home.
 function SignUpInner() {
@@ -25,6 +25,7 @@ function SignUpInner() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [code, setCode] = useState("");
 
   // Already signed in: a finished account goes Home; an account that
   // verified its email but never finished Username-onward resumes there.
@@ -57,7 +58,7 @@ function SignUpInner() {
       await sendLink();
       setSent(true);
     } catch (error) {
-      setError(friendlyError(error, "Couldn't send a verification link. Check your connection and try again."));
+      setError(friendlyError(error, "Couldn't send a verification code. Check your connection and try again."));
     } finally {
       pending.current = false; setSubmitting(false);
     }
@@ -68,9 +69,27 @@ function SignUpInner() {
     pending.current = true; setSubmitting(true); setError(null); setNotice(null);
     try {
       await sendLink();
-      setNotice("Another verification link is on its way. Check spam too.");
+      setNotice("A new code is on its way. Check spam too. Only the newest code works.");
     } catch (error) {
-      setError(friendlyError(error, "Couldn't resend the link. Wait a few minutes, then try again."));
+      setError(friendlyError(error, "Couldn't resend the code. Wait a few minutes, then try again."));
+    } finally {
+      pending.current = false; setSubmitting(false);
+    }
+  }
+
+  async function verifyCode(e: React.FormEvent) {
+    e.preventDefault();
+    if (pending.current) return;
+    const token = code.replace(/\s/g, "");
+    setError(null); setNotice(null);
+    if (!/^[0-9]{6,10}$/.test(token)) { setError("Enter the code from the email, digits only."); return; }
+    pending.current = true; setSubmitting(true);
+    try {
+      const { error: verifyError } = await supabase.auth.verifyOtp({ email: email.trim(), token, type: "email" });
+      if (verifyError) throw verifyError;
+      router.replace("/auth/register");
+    } catch (error) {
+      setError(friendlyError(error, "That code didn't work. Check it, or resend a new one."));
     } finally {
       pending.current = false; setSubmitting(false);
     }
@@ -80,10 +99,18 @@ function SignUpInner() {
     return (
       <div className="mx-auto max-w-md space-y-3 text-center">
         <h1 className="text-2xl font-extrabold">Check Your Email</h1>
-        <p className="text-sm text-neutral-600">Verification link sent to {email.trim()}.</p>
-        <p className="text-sm text-neutral-600">Click the link to verify your email, then continue registration at Username.</p>
+        <p className="text-sm text-neutral-600">We sent a verification code to {email.trim()}.</p>
+        <form onSubmit={verifyCode} className="space-y-3">
+          <label htmlFor="signup-code" className="block text-sm font-medium">Verification code</label>
+          <input id="signup-code" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)}
+            className="w-full rounded-xl border border-neutral-300 px-3 py-2 text-center text-lg tracking-widest" />
+          <button type="submit" disabled={submitting} className="w-full rounded-xl bg-brand-600 py-2.5 font-medium text-white hover:bg-brand-700 disabled:opacity-60">
+            {submitting ? "Verifying…" : "Verify"}
+          </button>
+        </form>
+        <p className="text-sm text-neutral-600">You can also use the link in the same email, on this device. Then continue at Username.</p>
         <button disabled={submitting} onClick={() => void resend()} className="block w-full text-brand-700">
-          {submitting ? "Sending…" : "Resend Verification Link"}
+          {submitting ? "Sending…" : "Resend Code"}
         </button>
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
         {notice && <p role="status" className="text-sm text-neutral-600">{notice}</p>}
@@ -123,7 +150,7 @@ function SignUpInner() {
         disabled={submitting}
         className="w-full rounded-xl bg-brand-600 py-2.5 font-medium text-white hover:bg-brand-700 disabled:opacity-60"
       >
-        {submitting ? "Sending…" : "Send Verification Link"}
+        {submitting ? "Sending…" : "Send Verification Code"}
       </button>
 
       <p className="flex flex-wrap items-center justify-center gap-x-1 text-sm text-neutral-500">
