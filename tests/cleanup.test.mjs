@@ -6562,3 +6562,35 @@ test("a token_hash email link verifies without the requesting browser's code ver
     assert.equal(nodes(app.render(), (node) => node.props.role === "alert").length, failure ? 1 : 0);
   }
 });
+
+test("Sign Up: after the email is sent, the code typed on this screen verifies on any device and continues registration", async () => {
+  for (const failure of [null, { code: "otp_expired", status: 403 }]) {
+    const verified = [], destinations = [];
+    const app = await component("src/app/auth/sign-up/page.tsx", "SignUpInner", {
+      client: { rpc: async () => ({ data: false, error: null }), auth: { signInWithOtp: async () => ({ error: null }), verifyOtp: async (args) => { verified.push(args); return { error: failure }; } } },
+      globals: { window: { location: { origin: "http://localhost:3001" } } },
+      mocks: { "next/navigation": { useRouter: () => ({ replace: (url) => destinations.push(url) }) } },
+    });
+    app.auth.user = null; app.auth.profile = null;
+    let tree = app.render();
+    nodes(tree, (node) => node.props.id === "signup-email")[0].props.onChange({ target: { value: "person@example.com" } });
+    await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+    tree = app.render();
+    nodes(tree, (node) => node.props.id === "signup-code")[0].props.onChange({ target: { value: "123 456" } });
+    await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+    assert.equal(JSON.stringify(verified), JSON.stringify([{ email: "person@example.com", token: "123456", type: "email" }]));
+    assert.deepEqual(destinations, failure ? [] : ["/auth/register"]);
+    assert.equal(nodes(app.render(), (node) => node.props.role === "alert").length, failure ? 1 : 0);
+  }
+  const rejected = [];
+  const app = await component("src/app/auth/sign-up/page.tsx", "SignUpInner", {
+    client: { rpc: async () => ({ data: false, error: null }), auth: { signInWithOtp: async () => ({ error: null }), verifyOtp: async (args) => { rejected.push(args); return { error: null }; } } },
+    globals: { window: { location: { origin: "http://localhost:3001" } } },
+  });
+  app.auth.user = null; app.auth.profile = null;
+  nodes(app.render(), (node) => node.props.id === "signup-email")[0].props.onChange({ target: { value: "person@example.com" } });
+  await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  nodes(app.render(), (node) => node.props.id === "signup-code")[0].props.onChange({ target: { value: "abc" } });
+  await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(rejected, [], "a non-numeric code is refused without calling the server");
+});

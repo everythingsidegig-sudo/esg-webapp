@@ -22,7 +22,12 @@ Stack: Next.js (App Router) + Tailwind, Supabase (Postgres + Auth + Storage + Re
    (`https://your-app.vercel.app/auth/callback`) to the Redirect URLs allowlist.
 5. Under **Project Settings → API**, copy the **Project URL** and the **anon public key**.
 
-### Email links
+### Email links and codes
+
+Put the code in the same two templates so registration also works on any device: add
+`<p>Your verification code: <strong>{{ .Token }}</strong></p>` above the link. Under
+**Authentication → Providers → Email**, the code length can stay at 6. For real users, set up custom
+SMTP (**Authentication → Emails → SMTP**); Supabase's built-in sender allows only a few emails an hour.
 
 So the verification email works when opened in a different browser or device (for example a phone's
 mail app), point both **Authentication → Emails → Confirm signup** and **Magic Link** at the token
