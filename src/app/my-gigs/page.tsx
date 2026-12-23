@@ -9,6 +9,8 @@ import { createClient } from "@/lib/supabase/client";
 import StatusBadge from "@/components/StatusBadge";
 import SwipeCard from "@/components/SwipeCard";
 import TagChip from "@/components/TagChip";
+import PaymentMethodChoice from "@/components/PaymentMethodChoice";
+import { defaultPick, paymentMethodLabel, paymentPickProblem, pickableMethods } from "@/lib/payment-methods";
 import { gigTagNames } from "@/lib/tags";
 import {
   HELPER_SECTIONS, POSTER_SECTIONS, helperBadge, helperSection, posterSection, proposalCountLabel, shortDate,
@@ -38,7 +40,7 @@ const unique = (values: (string | null)[]) => [...new Set(values.filter((value):
 const gigMeta = (gig: GigWithTags) => [shortDate(gig.scheduled_at), gig.location_text, `Budget ${formatMoney(gig.amount)}`].filter(Boolean).join(" · ");
 
 // Budget is what the poster asked for; once someone is accepted the agreed price (their offer) is what matters.
-const agreedLine = (gig: GigWithTags) => gig.selected_provider_id && gig.agreed_amount != null ? `Agreed price: ${formatMoney(gig.agreed_amount)}` : null;
+const agreedLine = (gig: GigWithTags) => gig.selected_provider_id && gig.agreed_amount != null ? `Agreed price: ${formatMoney(gig.agreed_amount)}${gig.agreed_payment_method ? ` · ${paymentMethodLabel(gig.agreed_payment_method)}` : ""}` : null;
 
 async function usernames(supabase: ReturnType<typeof createClient>, ids: string[]) {
   const names = new Map<string, string>();
@@ -121,12 +123,17 @@ function posterCard({ gig, proposals, helper, requestedTo }: PosterRow, savedNon
   );
 }
 
-function receivedRequestCard({ request, gig, posterName }: ReceivedRequestRow, busy: string | null, onRespond: (requestId: string, interested: boolean) => void, onLater?: (requestId: string) => void) {
+// picks: the payment method chosen so far for each request (ESG-PAY-001); a request must name one to be Interested in.
+type MethodPicks = { picks: Record<string, string>; onPick: (requestId: string, method: string) => void };
+
+function receivedRequestCard({ request, gig, posterName }: ReceivedRequestRow, busy: string | null, onRespond: (requestId: string, interested: boolean) => void, onLater?: (requestId: string) => void, methods?: MethodPicks) {
+  const picked = methods?.picks[request.id] ?? defaultPick(gig.payment_methods);
+  const methodProblem = paymentPickProblem(gig.payment_methods, picked);
   return (
     // Swipe right = Interested, left = Decline (only while it is pending and not mid-request). The
     // buttons below do the same thing, so swiping is a shortcut and never the only way.
     <SwipeCard key={request.id} enabled={request.state === "pending" && busy !== request.id}
-      onSwipeRight={() => onRespond(request.id, true)} onSwipeLeft={() => onRespond(request.id, false)}
+      onSwipeRight={() => { if (!methodProblem) onRespond(request.id, true); }} onSwipeLeft={() => onRespond(request.id, false)}
       rightLabel="Interested" leftLabel="Decline" className="rounded-2xl border border-neutral-200 bg-white shadow-sm">
       <Link href={`/gigs/${gig.id}`} className="block p-4">
         <div className="flex items-start justify-between gap-3">
@@ -140,7 +147,13 @@ function receivedRequestCard({ request, gig, posterName }: ReceivedRequestRow, b
         </div>
         {posterName && <p className="mt-2 text-sm text-neutral-600">Sent by @{posterName}</p>}
         <p className="mt-1 text-sm text-neutral-600">Offered: {formatMoney(gig.amount)} · {gig.price_type === "negotiable" ? "Negotiable" : "Fixed price"}</p>
+        {request.payment_method && request.state !== "pending" && <p className="mt-1 text-sm text-neutral-600">Payment: {paymentMethodLabel(request.payment_method)}</p>}
       </Link>
+      {request.state === "pending" && pickableMethods(gig.payment_methods).length > 0 && (
+        <div className="px-4 pb-2">
+          <PaymentMethodChoice offered={gig.payment_methods} value={picked} onChange={(method) => methods?.onPick(request.id, method)} disabled={busy === request.id} name={`method-${request.id}`} />
+        </div>
+      )}
       {request.state === "pending" && (
         <div className="flex gap-2 px-4 pb-4">
           <button type="button" disabled={busy === request.id} onClick={() => onRespond(request.id, false)}
@@ -149,7 +162,7 @@ function receivedRequestCard({ request, gig, posterName }: ReceivedRequestRow, b
             <button type="button" disabled={busy === request.id} onClick={() => onLater(request.id)}
               className="flex-1 rounded-xl border border-neutral-300 bg-white py-2 text-sm font-medium text-neutral-500 hover:bg-neutral-50 disabled:opacity-60">Not now</button>
           )}
-          <button type="button" disabled={busy === request.id} onClick={() => onRespond(request.id, true)}
+          <button type="button" disabled={busy === request.id || !!methodProblem} onClick={() => onRespond(request.id, true)}
             className="flex-1 rounded-xl bg-brand-600 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-60">Interested</button>
         </div>
       )}
@@ -332,11 +345,17 @@ function MyGigsInner() {
     setPostedReload((value) => value + 1);
   }
 
+  const [requestMethods, setRequestMethods] = useState<Record<string, string>>({});
+  const methodPicks: MethodPicks = { picks: requestMethods, onPick: (requestId, method) => setRequestMethods((current) => ({ ...current, [requestId]: method })) };
+
   async function respondRequest(requestId: string, interested: boolean) {
     if (requestBusy) return;
+    const row = receivedRequests.find((item) => item.request.id === requestId);
+    const method = row ? (requestMethods[requestId] ?? defaultPick(row.gig.payment_methods)) : null;
+    if (interested && row && paymentPickProblem(row.gig.payment_methods, method)) { setRequestError(paymentPickProblem(row.gig.payment_methods, method)); return; }
     setRequestBusy(requestId);
     setRequestError(null);
-    const { error } = await supabase.rpc("respond_direct_request", { p_request_id: requestId, p_interested: interested });
+    const { error } = await supabase.rpc("respond_direct_request", { p_request_id: requestId, p_interested: interested, p_payment_method: interested ? method : null });
     setRequestBusy(null);
     if (error) { setRequestError(rpcActionError(error)); return; }
     setHelpingReload((value) => value + 1);
@@ -393,7 +412,7 @@ function MyGigsInner() {
                     return <>
                       {waiting.length > 0 && <>
                         <p className="text-center text-sm text-neutral-500">Request 1 of {waiting.length} waiting for your answer</p>
-                        {receivedRequestCard(waiting[0], requestBusy, answer, waiting.length > 1 ? later : undefined)}
+                        {receivedRequestCard(waiting[0], requestBusy, answer, waiting.length > 1 ? later : undefined, methodPicks)}
                       </>}
                       {answered.length > 0 && <>
                         {waiting.length > 0 && <h3 className="pt-2 text-xs font-semibold uppercase tracking-wide text-neutral-400">Answered</h3>}

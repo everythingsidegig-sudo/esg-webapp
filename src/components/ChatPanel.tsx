@@ -1,5 +1,7 @@
 "use client";
 
+import PaymentMethodChoice from "@/components/PaymentMethodChoice";
+import { defaultPick, paymentMethodLabel, pickableMethods } from "@/lib/payment-methods";
 import { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { CURRENCY, formatMoney } from "@/lib/money";
@@ -40,13 +42,15 @@ export default function ChatPanel({
   currentUserId: string;
   readOnly: boolean;
   // open: the price can still be negotiated (before the helper starts). agreedAmount: the price now.
-  negotiation?: { open: boolean; agreedAmount: number };
+  // methods: what the gig offers; agreedMethod: the one agreed now (ESG-PAY-001).
+  negotiation?: { open: boolean; agreedAmount: number; methods?: string[]; agreedMethod?: string | null };
   otherName?: string;
   onPriceChanged?: () => void;
 }) {
   const supabase = createClient();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [proposals, setProposals] = useState<PriceProposal[]>([]);
+  const [methodDraft, setMethodDraft] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -159,17 +163,22 @@ export default function ChatPanel({
   const view = negotiationView(proposals, currentUserId, open);
   const agreedAmount = negotiation?.agreedAmount ?? 0;
 
+  const methods = pickableMethods(negotiation?.methods);
+  const agreedMethod = negotiation?.agreedMethod ?? null;
+  const proposedMethod = methodDraft ?? (agreedMethod && methods.includes(agreedMethod) ? agreedMethod : defaultPick(methods));
   async function propose() {
     if (priceBusy) return;
-    const problem = proposalAmountError(priceDraft, agreedAmount);
+    const methodChanged = methods.length > 0 && !!proposedMethod && proposedMethod !== agreedMethod;
+    const problem = proposalAmountError(priceDraft, agreedAmount, methodChanged);
     if (problem) { setPriceError(problem); return; }
     setPriceBusy("propose");
     setPriceError(null);
-    const { error } = await supabase.rpc("propose_price", { p_gig_id: gigId, p_amount: Number(priceDraft.trim()) });
+    const { error } = await supabase.rpc("propose_price", { p_gig_id: gigId, p_amount: Number(priceDraft.trim()), p_payment_method: methods.length > 0 ? proposedMethod : null });
     setPriceBusy(null);
     await loadProposals();
     if (error) { setPriceError(negotiationActionError(error)); return; }
     setPriceDraft("");
+    setMethodDraft(null);
     setPriceFormOpen(false);
     onPriceChanged?.();
   }
@@ -242,7 +251,8 @@ export default function ChatPanel({
                     </p>
                     <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xl font-semibold text-neutral-900">
                       {formatMoney(proposal.amount)}
-                      <span className="text-sm font-normal text-neutral-400 line-through">{formatMoney(proposal.from_amount)}</span>
+                      {proposal.from_amount !== proposal.amount && <span className="text-sm font-normal text-neutral-400 line-through">{formatMoney(proposal.from_amount)}</span>}
+                      {proposal.payment_method && <span className="text-sm font-medium text-neutral-600">· {paymentMethodLabel(proposal.payment_method)}{proposal.from_payment_method && proposal.from_payment_method !== proposal.payment_method && <span className="font-normal text-neutral-400 line-through"> {paymentMethodLabel(proposal.from_payment_method)}</span>}</span>}
                     </p>
                     <p className="mt-0.5 text-xs text-neutral-500">{mine ? "You proposed this" : `${other} proposed this`} · {timeLabel(proposal.created_at)}</p>
 
@@ -324,6 +334,7 @@ export default function ChatPanel({
                 onChange={(e) => { setPriceDraft(e.target.value); setPriceError(null); }}
                 placeholder={String(agreedAmount)}
                 className="min-h-11 w-full rounded-2xl border border-neutral-300 bg-neutral-50 px-4 text-[15px] outline-none transition focus:border-brand-500 focus:bg-white focus:ring-2 focus:ring-brand-100" />
+              <PaymentMethodChoice offered={methods} value={proposedMethod} onChange={setMethodDraft} disabled={!!priceBusy} name="proposal-payment-method" />
               <div className="flex gap-2">
                 <button type="submit" disabled={!priceDraft.trim() || !!priceBusy} className={`${button} flex-1 bg-brand-600 text-white shadow-sm hover:bg-brand-700`}>
                   {priceBusy === "propose" ? "Sending…" : "Send proposal"}

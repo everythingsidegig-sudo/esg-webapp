@@ -15,6 +15,7 @@ import { SERVICE_TYPES as CATEGORIES } from "@/lib/services";
 import { loadTagCatalog, gigTagNames } from "@/lib/tags";
 import { hasPromptedForLocation, haversineKm, loadJourneyLocation, markLocationPrompted } from "@/lib/location";
 import { loadDecidedGigIds, markGigDecided, unmarkGigDecided } from "@/lib/swipe";
+import { pickableMethods } from "@/lib/payment-methods";
 import RadiusSlider from "@/components/RadiusSlider";
 
 const SERVICE_TYPES = [
@@ -152,8 +153,10 @@ function BrowseInner() {
       return;
     }
     if (confirmBusy) return;
-    if (gig.price_type === "fixed") {
-      void submitAccept(gig, gig.amount, null);
+    // A gig that offers several payment methods needs one picked, so it opens the confirm step too.
+    const methods = pickableMethods(gig.payment_methods);
+    if (gig.price_type === "fixed" && methods.length <= 1) {
+      void submitAccept(gig, gig.amount, null, methods[0] ?? null);
       return;
     }
     setConfirmError(null);
@@ -178,10 +181,10 @@ function BrowseInner() {
   // open, so a failure surfaces as a toast) and the negotiable confirm step's own Confirm
   // button (open, so a failure stays inline on the form instead -- "keep the offer entry,
   // show precise error, prevent submit" per spec, rather than losing the typed amount).
-  async function submitAccept(gig: GigWithTags, amount: number, message: string | null) {
+  async function submitAccept(gig: GigWithTags, amount: number, message: string | null, paymentMethod: string | null) {
     setConfirmBusy(true);
     setConfirmError(null);
-    const { error: claimError } = await supabase.rpc("create_claim", { p_gig_id: gig.id, p_offer_amount: amount, p_message: message });
+    const { error: claimError } = await supabase.rpc("create_claim", { p_gig_id: gig.id, p_offer_amount: amount, p_message: message, p_payment_method: paymentMethod });
     setConfirmBusy(false);
     if (claimError) {
       const friendly = rpcActionError(claimError);
@@ -199,9 +202,9 @@ function BrowseInner() {
     setToast(`Claim sent for "${gig.title}". The poster has been notified.`);
   }
 
-  function confirmAccept(amount: number, message: string | null) {
+  function confirmAccept(amount: number, message: string | null, paymentMethod: string | null) {
     if (!confirming) return;
-    void submitAccept(confirming, amount, message);
+    void submitAccept(confirming, amount, message, paymentMethod);
   }
 
   useEffect(() => {

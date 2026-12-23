@@ -21,6 +21,8 @@ import { loadTagCatalog, MAX_GIG_TAGS } from "@/lib/tags";
 import { canRepost, repostDraft, repostParam } from "@/lib/repost";
 import type { Gig, PriceType, Tag } from "@/lib/database.types";
 import Icon from "@/components/Icon";
+import PaymentMethodsField from "@/components/PaymentMethodsField";
+import { NO_PAYMENT_METHOD, pickableMethods } from "@/lib/payment-methods";
 
 interface CreationRequest {
   p_request_id: string; p_service_type: string; p_title: string; p_description: string;
@@ -32,6 +34,8 @@ interface CreationRequest {
   // Find Help Profile Swiping v1.0: "Save & Find Helpers Nearby" saves the gig non-public instead
   // of publishing it; absent (or false) for every other submission.
   p_find_helpers?: boolean;
+  // ESG-PAY-001: the offered payment methods; at least one unless this is only a draft.
+  p_payment_methods?: string[];
 }
 // The helper a private request is addressed to, as the page knows them.
 type RequestedHelper = { id: string; username: string; categories: string[] };
@@ -83,6 +87,7 @@ function PostGigForm() {
   const [locationText, setLocationText] = useState(retained?.p_location_text ?? saved?.location_text ?? (initialLocation.text || params.get("loc") || ""));
   const [coordinates, setCoordinates] = useState({ lat: retained?.p_lat ?? saved?.lat ?? initialLocation.lat, lng: retained?.p_lng ?? saved?.lng ?? initialLocation.lng });
   const [privateAddress, setPrivateAddress] = useState(retained?.p_private_address ?? saved?.private_address ?? "");
+  const [paymentMethods, setPaymentMethods] = useState<string[]>(() => pickableMethods(retained?.p_payment_methods ?? saved?.payment_methods));
   const [photo, setPhoto] = useState<File | null>(null);
   const [uploadedPhoto, setUploadedPhoto] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -234,6 +239,8 @@ function PostGigForm() {
         if (draft.locationText) { setLocationText(draft.locationText); setCoordinates({ lat: draft.lat, lng: draft.lng }); }
         setPrivateAddress(draft.privateAddress);
         setUploadedPhoto(draft.photoUrl);
+        // The new gig starts from the same offered methods; they can be changed here, before it is posted.
+        setPaymentMethods(pickableMethods((gig as Gig).payment_methods));
         // A private request keeps the helper's own categories; otherwise copy the category and its tags.
         if (!helperUsername && SERVICE_TYPES.includes(draft.serviceType)) { setServiceType(draft.serviceType); setTagIds(draft.tagIds); }
         setRepost({ state: "ready", title: gig.title });
@@ -267,13 +274,15 @@ function PostGigForm() {
     if (!retained) {
       const invalid = gigInputError(title, description, amount, scheduledAt, locationText, requiresFullSubmission);
       if (invalid) { setError(invalid); return; }
+      // A draft may have no payment method; anything that goes to helpers needs at least one.
+      if (requiresFullSubmission && paymentMethods.length === 0) { setError(NO_PAYMENT_METHOD); return; }
     }
     if (!user) {
       // Posting needs an account, filling in the form does not: keep what was typed, then sign in.
       const coords = approximateCoordinates(coordinates.lat, coordinates.lng);
       const kept = saveGuestDraft({ request_id: crypto.randomUUID(), service_type: serviceType, title, description, amount,
         price_type: priceType, scheduled_at: scheduledAt, location_text: locationText, lat: coords.lat, lng: coords.lng,
-        private_address: privateAddress, tag_ids: tagIds, had_photo: photo !== null, helper_pick: null });
+        private_address: privateAddress, tag_ids: tagIds, payment_methods: paymentMethods, had_photo: photo !== null, helper_pick: null });
       if (!kept) { setError("Browser storage is unavailable. Enable site storage so your gig is kept while you sign in."); return; }
       rememberAreaForAuth();
       if (mode === "find_helpers") { router.push("/post/find-helpers?draft=1"); return; }
@@ -302,7 +311,7 @@ function PostGigForm() {
           p_price_type: priceType, p_scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
           p_location_text: locationText.trim(), p_lat: coords.lat, p_lng: coords.lng,
           p_photo_url: photoUrl, p_publish: mode === "publish", p_tag_ids: tagIds,
-          p_private_address: privateAddress.trim() || null,
+          p_private_address: privateAddress.trim() || null, p_payment_methods: paymentMethods,
           ...(requestedHelper ? { p_requested_helper_id: requestedHelper.id } : {}),
           ...(mode === "find_helpers" ? { p_find_helpers: true } : {}) };
         // Preserve the request before sending. Ambiguous network failures reuse this ID/payload.
@@ -418,6 +427,7 @@ function PostGigForm() {
           <p className="mt-1 text-sm text-neutral-500">{requestedHelper ? PRICE_CHOICES.find((choice) => choice.value === priceType)!.hint : PRICE_CHOICES.find((choice) => choice.value === priceType)!.publicHint}</p>
         </div>
       )}
+      <PaymentMethodsField selected={paymentMethods} onChange={setPaymentMethods} />
       <label className="block">Expected Date/Time<input type="datetime-local" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} className={input} /></label>
       {!locationExpanded ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-300 bg-white px-3 py-2.5">

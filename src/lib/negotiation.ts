@@ -36,13 +36,14 @@ export function negotiationView(proposals: PriceProposal[], userId: string, open
 }
 
 // UX-only check of a typed price against the one currently agreed (the server decides).
-export function proposalAmountError(text: string, currentAmount: number): string | null {
+// A proposal may keep the price when it changes the payment method (ESG-PAY-001).
+export function proposalAmountError(text: string, currentAmount: number, methodChanged = false): string | null {
   const trimmed = text.trim();
   const value = Number(trimmed);
   if (!/^\d+(\.\d{1,2})?$/.test(trimmed) || !Number.isFinite(value) || value <= 0 || value > 9999999999.99) {
     return "Enter a positive price with at most two decimal places.";
   }
-  if (Math.round(value * 100) === Math.round(currentAmount * 100)) return "That is already the agreed price.";
+  if (!methodChanged && Math.round(value * 100) === Math.round(currentAmount * 100)) return "That is already the agreed price.";
   return null;
 }
 

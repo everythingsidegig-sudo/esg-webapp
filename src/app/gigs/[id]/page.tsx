@@ -21,6 +21,9 @@ import { gigTagNames } from "@/lib/tags";
 import DisputePanel from "@/components/DisputePanel";
 import type { Claim, ClaimState, CompletionOutcome, DisputeSettlement, ExitReason, FeedbackType, GigWithTags, IncompleteChoice, PublicProfile } from "@/lib/database.types";
 import Icon from "@/components/Icon";
+import PaymentMethodsField from "@/components/PaymentMethodsField";
+import PaymentMethodChoice from "@/components/PaymentMethodChoice";
+import { NO_PAYMENT_METHOD, defaultPick, paymentMethodLabel, paymentMethodsLabel, paymentPickProblem } from "@/lib/payment-methods";
 
 const EXIT_REASONS: { value: ExitReason; label: string }[] = [
   { value: "unable_to_locate_poster", label: "Unable to locate the poster" },
@@ -50,6 +53,10 @@ function GigDetails({ id }: { id: string }) {
   const [paymentInput, setPaymentInput] = useState("");
   const [offerAmount, setOfferAmount] = useState<string | null>(null);
   const [offerMessage, setOfferMessage] = useState("");
+  // ESG-PAY-001: the one offered method a claim (or the answer to a request) picks, and the methods
+  // chosen for a draft that was saved without any.
+  const [claimMethod, setClaimMethod] = useState<string | null>(null);
+  const [draftMethods, setDraftMethods] = useState<string[]>([]);
   const [privateAddress, setPrivateAddress] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // "I'll wait": the helper's answer to a delayed start is just to carry on waiting, so it needs no server call.
@@ -208,7 +215,8 @@ function GigDetails({ id }: { id: string }) {
   async function findHelpers() {
     setBusy(true);
     setError(null);
-    const { error: actionError } = await supabase.rpc("find_helpers_for_gig", { p_gig_id: id });
+    if (gig && (gig.payment_methods ?? []).length === 0 && draftMethods.length === 0) { setBusy(false); setError(NO_PAYMENT_METHOD); return; }
+    const { error: actionError } = await supabase.rpc("find_helpers_for_gig", { p_gig_id: id, p_payment_methods: (gig?.payment_methods ?? []).length === 0 ? draftMethods : null });
     setBusy(false);
     if (actionError) { setError(rpcActionError(actionError)); return; }
     router.push(`/post/find-helpers?gig=${encodeURIComponent(id)}`);
@@ -231,6 +239,9 @@ function GigDetails({ id }: { id: string }) {
   const canClaim = user && !isPoster && gig.status === "active" && !gig.selected_provider_id && !myClaim && (!requested || (isRequestedHelper && negotiable));
   const offerValue = offerAmount ?? String(gig.amount);
   const offerProblem = offerError(offerValue);
+  const offeredMethods = gig.payment_methods ?? [];
+  const methodPick = claimMethod ?? defaultPick(offeredMethods);
+  const methodProblem = paymentPickProblem(offeredMethods, methodPick);
   const showAddress = (isPoster || isSelectedProvider) && !!gig.selected_provider_id && !!privateAddress;
 
   return (
@@ -258,7 +269,8 @@ function GigDetails({ id }: { id: string }) {
         <p className="mt-2 text-neutral-600">{gig.description}</p>
         {gig.photo_url && <img src={gig.photo_url} alt="" className="mt-3 max-h-64 rounded-xl object-cover" />}
         <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-sm text-neutral-500">
-          <span><Icon name="cash" className="inline h-4 w-4 align-text-bottom" /> {gig.agreed_amount != null && gig.selected_provider_id ? <>Agreed {formatMoney(gig.agreed_amount)} <span className="text-neutral-400">(budget {formatMoney(gig.amount)})</span></> : <>Budget {formatMoney(gig.amount)}</>}{requested && <> · {priceLabel(gig.price_type)}</>}</span>
+          <span><Icon name="cash" className="inline h-4 w-4 align-text-bottom" /> {gig.agreed_amount != null && gig.selected_provider_id ? <>Agreed {formatMoney(gig.agreed_amount)}{gig.agreed_payment_method && <> · {paymentMethodLabel(gig.agreed_payment_method)}</>} <span className="text-neutral-400">(budget {formatMoney(gig.amount)})</span></> : <>Budget {formatMoney(gig.amount)}</>}{requested && <> · {priceLabel(gig.price_type)}</>}</span>
+          {offeredMethods.length > 0 && !(gig.agreed_payment_method && gig.selected_provider_id) && <span>Pays by {paymentMethodsLabel(offeredMethods)}</span>}
           <span><Icon name="pin" className="inline h-4 w-4 align-text-bottom" /> {gig.location_text}</span>
           <span><Icon name="calendar" className="inline h-4 w-4 align-text-bottom" /> {gig.scheduled_at ? new Date(gig.scheduled_at).toLocaleString() : "Flexible"}</span>
         </div>
@@ -287,7 +299,8 @@ function GigDetails({ id }: { id: string }) {
           onSubmit={(event) => {
             event.preventDefault();
             if (offerProblem) { setError(offerProblem); return; }
-            void run(() => supabase.rpc("create_claim", { p_gig_id: id, p_offer_amount: Number(offerValue), p_message: offerMessage.trim() || null }));
+            if (methodProblem) { setError(methodProblem); return; }
+            void run(() => supabase.rpc("create_claim", { p_gig_id: id, p_offer_amount: Number(offerValue), p_message: offerMessage.trim() || null, p_payment_method: methodPick }));
           }}
         >
           <h2 className="font-medium">{requested ? "Or send a counteroffer" : "Make an offer"}</h2>
@@ -296,6 +309,7 @@ function GigDetails({ id }: { id: string }) {
               className="mt-1 w-full rounded-xl border border-neutral-300 px-3 py-2" />
           </label>
           <p className="text-xs text-neutral-500">The poster&apos;s budget is {formatMoney(gig.amount)}. You can offer a different price.</p>
+          <PaymentMethodChoice offered={offeredMethods} value={methodPick} onChange={setClaimMethod} />
           <label className="block text-sm">Message (optional)
             <textarea maxLength={500} rows={3} value={offerMessage} onChange={(e) => setOfferMessage(e.target.value)}
               className="mt-1 w-full rounded-xl border border-neutral-300 px-3 py-2" />
@@ -333,8 +347,9 @@ function GigDetails({ id }: { id: string }) {
             {priceLabel(gig.price_type)}: <strong>{formatMoney(gig.amount)}</strong>. Accepting agrees to this price and starts the gig; only you can see this request.
             {negotiable && " You can also send a counteroffer below."}
           </p>
+          <PaymentMethodChoice offered={offeredMethods} value={methodPick} onChange={setClaimMethod} name="request-payment-method" />
           <div className="flex gap-3">
-            <button disabled={busy} onClick={() => run(() => supabase.rpc("accept_gig_request", { p_gig_id: id }))}
+            <button disabled={busy} onClick={() => { if (methodProblem) { setError(methodProblem); return; } return run(() => supabase.rpc("accept_gig_request", { p_gig_id: id, p_payment_method: methodPick })); }}
               className="min-h-11 flex-1 rounded-xl bg-brand-600 py-2.5 font-medium text-white hover:bg-brand-700 disabled:opacity-60">Accept</button>
             <button disabled={busy} onClick={() => { if (window.confirm("Decline this request? The poster will be told.")) void run(() => supabase.rpc("decline_gig_request", { p_gig_id: id })); }}
               className="min-h-11 flex-1 rounded-xl border border-neutral-300 bg-white py-2.5 font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-60">Decline</button>
@@ -369,7 +384,8 @@ function GigDetails({ id }: { id: string }) {
           <p className="text-sm text-neutral-500">{requested
             ? `Send it so ${requestedName ? `@${requestedName}` : "the helper"} can accept, decline${negotiable ? " or counteroffer" : ""}. It stays private.`
             : "Choose how to go next: post it publicly so helpers can send offers, or find helpers nearby and send it to them yourself."}</p>
-          <button disabled={busy} onClick={() => run(() => supabase.rpc("publish_gig", { p_gig_id: id }))}
+          {offeredMethods.length === 0 && <PaymentMethodsField selected={draftMethods} onChange={setDraftMethods} />}
+          <button disabled={busy} onClick={() => { if (offeredMethods.length === 0 && draftMethods.length === 0) { setError(NO_PAYMENT_METHOD); return; } void run(() => supabase.rpc("publish_gig", { p_gig_id: id, p_payment_methods: offeredMethods.length === 0 ? draftMethods : null })); }}
             className="w-full rounded-xl bg-brand-600 py-2.5 font-medium text-white hover:bg-brand-700 disabled:opacity-60">{requested ? "Send request" : "Post publicly"}</button>
           {!requested && (
             <button disabled={busy} onClick={() => void findHelpers()}
@@ -404,7 +420,10 @@ function GigDetails({ id }: { id: string }) {
                   <p className="text-sm font-medium">@{c.profile?.username ?? "helper"} · {c.profile?.wom_count ?? 0} WOM</p>
                   <p className="text-xs text-neutral-500">Sent {new Date(c.created_at).toLocaleDateString()}</p>
                 </div>
-                <p className="text-right text-base font-semibold">{formatMoney(c.offer_amount)}</p>
+                <div className="text-right">
+                  <p className="text-base font-semibold">{formatMoney(c.offer_amount)}</p>
+                  {c.payment_method && <p className="text-xs text-neutral-500">{paymentMethodLabel(c.payment_method)}</p>}
+                </div>
               </div>
               {c.message && <p className="rounded-xl bg-neutral-50 p-2 text-sm text-neutral-700">{c.message}</p>}
               <div className="flex gap-2">
@@ -778,7 +797,7 @@ function GigDetails({ id }: { id: string }) {
               <ChatPanel gigId={id} currentUserId={user!.id} readOnly={gig.status !== "in_progress" && gig.status !== "active" && gig.status !== "disputed"}
                 // The price can be negotiated in the chat until the helper asks to start (rules: migration 0021).
                 // Only a negotiable gig has a price to haggle over: a fixed price is take it or leave it.
-                negotiation={{ open: negotiable && gig.status === "active" && !!gig.selected_provider_id && !gig.start_requested_at, agreedAmount: Number(gig.agreed_amount ?? gig.amount) }}
+                negotiation={{ open: negotiable && gig.status === "active" && !!gig.selected_provider_id && !gig.start_requested_at, agreedAmount: Number(gig.agreed_amount ?? gig.amount), methods: offeredMethods, agreedMethod: gig.agreed_payment_method }}
                 otherName={(() => { const other = isPoster ? gig.selected_provider_id : gig.poster_id; return other && people[other] ? `@${people[other]}` : undefined; })()}
                 onPriceChanged={() => { void loadAll(); }} />
               <DisputePanel gig={gig} userId={user!.id} settlement={settlement} onChanged={() => { void loadAll(); }} />
