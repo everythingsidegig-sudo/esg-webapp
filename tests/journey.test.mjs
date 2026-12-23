@@ -327,3 +327,21 @@ test("registration continues to the optional services step, then on to where the
   assert.equal(safeNext("/services?onboarding=1&next=%2Fpost"), "/services?onboarding=1&next=%2Fpost");
   assert.equal(safeNext("/servicesx"), "/", "only that exact route");
 });
+
+test("ESG-PAY-001: migration 0048 stores offered, claimed and agreed payment methods, keeps Pay through ESG unpickable, and drops the old signatures", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000048_payment_methods.sql", import.meta.url), "utf8");
+  for (const method of ["cash", "zelle", "interac_e_transfer", "cash_app", "paypal", "pay_through_esg"]) assert.match(sql, new RegExp(`'${method}'`));
+  for (const column of ["payment_methods", "agreed_payment_method"]) assert.match(sql, new RegExp(`gigs[\\s\\S]*${column}`));
+  assert.match(sql, /claims[\s\S]*add column[\s\S]*payment_method/i);
+  assert.match(sql, /drop function public\.create_gig\(/i, "the old create_gig is dropped so PostgREST has no ambiguous overload");
+  assert.match(sql, /drop function public\.find_helpers_for_gig\(uuid\)/i);
+  assert.match(sql, /Choose at least one payment method/);
+  assert.match(sql, /coming soon/i);
+  assert.equal((sql.match(/^begin;/gm) ?? []).length, 1);
+  assert.match(sql.trim(), /commit;$/);
+  for (const fn of ["create_claim", "accept_gig_request", "respond_direct_request", "propose_price", "publish_gig", "find_helpers_for_gig"]) {
+    assert.match(sql, new RegExp(`create function public\\.${fn}\\(`, "i"), fn);
+    assert.match(sql, new RegExp(`grant execute on function public\\.${fn}\\(`, "i"), `${fn} is granted to authenticated`);
+  }
+  assert.doesNotMatch(sql.replace(/--.*$/gm, ""), /grant\s+execute[^;]*\bto\s+(anon|public)\b/i);
+});

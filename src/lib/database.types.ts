@@ -77,6 +77,10 @@ export interface Gig {
   amount: number;
   // Set server-side from the accepted offer when a helper is selected; `amount` stays the posted budget.
   agreed_amount: number | null;
+  // ESG-PAY-001: the methods the poster offers (fixed once published; empty on gigs from before this and
+  // on drafts saved without one) and the method agreed together with agreed_amount.
+  payment_methods: string[];
+  agreed_payment_method: string | null;
   price_type: PriceType;
   // Set when the gig is a private request to one helper (migration 0019); null for every public gig.
   requested_helper_id: string | null;
@@ -126,6 +130,8 @@ export interface Claim {
   state: ClaimState;
   offer_amount: number;
   message: string | null;
+  // The one offered method the helper chose with this claim (null on claims from before ESG-PAY-001).
+  payment_method: string | null;
   created_at: string;
 }
 
@@ -138,6 +144,7 @@ export interface DirectRequest {
   poster_id: string;
   provider_id: string;
   state: DirectRequestState;
+  payment_method: string | null;
   created_at: string;
 }
 
@@ -177,6 +184,9 @@ export interface PriceProposal {
   round: number;
   from_amount: number;
   amount: number;
+  // The agreed method it started from, and the method proposed (the same when only the price changes).
+  from_payment_method: string | null;
+  payment_method: string | null;
   state: PriceProposalState;
   created_at: string;
   responded_at: string | null;
@@ -250,11 +260,11 @@ export interface Database {
       is_esg_admin: { Args: Record<string, never>; Returns: boolean };
       ensure_profile: { Args: Record<string, never>; Returns: Profile };
       save_onboarding: { Args: { p_username: string; p_photo_url: string | null; p_location_text: string; p_lat: number | null; p_lng: number | null; p_skills: string[]; p_services: string[] }; Returns: Profile };
-      create_gig: { Args: { p_request_id: string; p_service_type: string; p_title: string; p_description: string; p_amount: number; p_price_type: string; p_scheduled_at: string | null; p_location_text: string; p_lat: number | null; p_lng: number | null; p_photo_url?: string | null; p_publish?: boolean; p_tag_ids?: string[]; p_private_address?: string | null; p_requested_helper_id?: string | null; p_find_helpers?: boolean }; Returns: Gig };
+      create_gig: { Args: { p_request_id: string; p_service_type: string; p_title: string; p_description: string; p_amount: number; p_price_type: string; p_scheduled_at: string | null; p_location_text: string; p_lat: number | null; p_lng: number | null; p_photo_url?: string | null; p_publish?: boolean; p_tag_ids?: string[]; p_private_address?: string | null; p_requested_helper_id?: string | null; p_find_helpers?: boolean; p_payment_methods?: string[] }; Returns: Gig };
       send_direct_request: { Args: { p_gig_id: string; p_provider_id: string }; Returns: DirectRequest };
-      respond_direct_request: { Args: { p_request_id: string; p_interested: boolean }; Returns: void };
+      respond_direct_request: { Args: { p_request_id: string; p_interested: boolean; p_payment_method?: string | null }; Returns: void };
       accept_direct_request: { Args: { p_request_id: string }; Returns: void };
-      create_claim: { Args: { p_gig_id: string; p_offer_amount?: number | null; p_message?: string | null }; Returns: Claim };
+      create_claim: { Args: { p_gig_id: string; p_offer_amount?: number | null; p_message?: string | null; p_payment_method?: string | null }; Returns: Claim };
       withdraw_claim: { Args: { p_gig_id: string }; Returns: void };
       delay_start: { Args: { p_gig_id: string }; Returns: void };
       withdraw_from_gig: { Args: { p_gig_id: string }; Returns: void };
@@ -264,10 +274,10 @@ export interface Database {
       exit_gig: { Args: { p_gig_id: string; p_reason: ExitReason; p_comment?: string | null }; Returns: void };
       remove_helper: { Args: { p_gig_id: string; p_reason: string }; Returns: void };
       block_user: { Args: { p_blocked_id: string }; Returns: void };
-      propose_price: { Args: { p_gig_id: string; p_amount: number }; Returns: PriceProposal };
+      propose_price: { Args: { p_gig_id: string; p_amount: number; p_payment_method?: string | null }; Returns: PriceProposal };
       respond_price_proposal: { Args: { p_proposal_id: string; p_accept: boolean }; Returns: void };
       withdraw_price_proposal: { Args: { p_proposal_id: string }; Returns: void };
-      accept_gig_request: { Args: { p_gig_id: string }; Returns: void };
+      accept_gig_request: { Args: { p_gig_id: string; p_payment_method?: string | null }; Returns: void };
       decline_gig_request: { Args: { p_gig_id: string }; Returns: void };
       reassign_gig_request: { Args: { p_gig_id: string; p_new_helper_id?: string | null }; Returns: void };
       select_provider: { Args: { p_gig_id: string; p_claim_id: string }; Returns: void };
@@ -277,7 +287,7 @@ export interface Database {
       submit_incomplete_choice: { Args: { p_gig_id: string; p_choice: IncompleteChoice }; Returns: void };
       submit_payment_amount: { Args: { p_gig_id: string; p_amount: number }; Returns: void };
       submit_feedback: { Args: { p_gig_id: string; p_type: FeedbackType; p_comment?: string | null }; Returns: void };
-      publish_gig: { Args: { p_gig_id: string }; Returns: void };
+      publish_gig: { Args: { p_gig_id: string; p_payment_methods?: string[] | null }; Returns: void };
       cancel_gig: { Args: { p_gig_id: string }; Returns: void };
       get_public_stats: { Args: { p_profile_id: string }; Returns: { gigs_worked_count: number; wom_count: number; wom_percentage: number | null }[] };
       check_deletion_eligibility: { Args: Record<string, never>; Returns: { eligible: boolean; active_gigs_count: number; open_disputes_count: number }[] };

@@ -21,6 +21,7 @@ import * as serviceSyncLib from "../src/lib/service-sync.ts";
 import * as startFlowLib from "../src/lib/start-flow.ts";
 import * as swipeLib from "../src/lib/swipe.ts";
 import * as gigDraftLib from "../src/lib/gig-draft.ts";
+import * as paymentMethodsLib from "../src/lib/payment-methods.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
 // location.ts has extension-less relative imports (./journey, ./geocoding) that
@@ -124,6 +125,9 @@ async function component(path, name, overrides = {}) {
     "@/components/DisputePanel": { default: "dispute-panel" },
     "@/lib/disputes": disputeLib,
     "@/lib/service-sync": serviceSyncLib,
+    "@/lib/payment-methods": paymentMethodsLib,
+    "@/components/PaymentMethodsField": { default: "payment-methods-field" },
+    "@/components/PaymentMethodChoice": { default: "payment-method-choice" },
     // The real draft rules, kept in the same fake storage the page under test is given.
     "@/lib/gig-draft": { ...gigDraftLib,
       saveGuestDraft: (draft) => gigDraftLib.saveGuestDraft(draft, overrides.storage),
@@ -1021,10 +1025,10 @@ test("Browse: Accept on a negotiable gig while signed in opens the confirm step 
   const confirm = nodes(tree, (node) => node.type === "accept-confirm")[0];
   assert.ok(confirm, "a negotiable gig still opens the offer-entry step, rather than submitting instantly");
   assert.equal(confirm.props.gig.id, "g1");
-  confirm.props.onConfirm(50, null);
+  confirm.props.onConfirm(50, null, null);
   await flush();
   tree = app.render();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["create_claim", { p_gig_id: "g1", p_offer_amount: 50, p_message: null }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["create_claim", { p_gig_id: "g1", p_offer_amount: 50, p_message: null, p_payment_method: null }]]);
   assert.equal(nodes(tree, (node) => node.type === "accept-confirm").length, 0, "the confirm step closes on success");
   assert.equal(nodes(tree, (node) => node.type === "gig-tile").length, 0, "the gig is removed from the discovery feed");
   assert.match(textOf(nodes(tree, (node) => node.props.role === "status")[0]), /Claim sent.*Rake the yard/);
@@ -1063,7 +1067,7 @@ test("Browse: Accept on a fixed-price gig while signed in submits the claim imme
   assert.equal(nodes(app.render(), (node) => node.type === "accept-confirm").length, 0, "no confirm step ever appears for a fixed-price accept");
   await flush();
   tree = app.render();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["create_claim", { p_gig_id: "g1", p_offer_amount: 50, p_message: null }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["create_claim", { p_gig_id: "g1", p_offer_amount: 50, p_message: null, p_payment_method: null }]]);
   assert.equal(nodes(tree, (node) => node.type === "gig-tile").length, 0, "the gig is removed from the discovery feed");
   assert.match(textOf(nodes(tree, (node) => node.props.role === "status")[0]), /Claim sent.*Rake the yard/);
 });
@@ -1568,17 +1572,17 @@ test("Gig hub (owner, open): proposals live on the gig, with Accept offer, Cance
 });
 
 test("Gig hub (owner, draft): offers both ways forward, Post publicly and Find helpers nearby", async () => {
-  const { rpcs, tree } = await openGig({ poster_id: user.id, status: "draft" });
+  const { rpcs, tree } = await openGig({ poster_id: user.id, status: "draft", payment_methods: ["cash"] });
   const labels = nodes(tree, (node) => node.type === "button").map(textOf);
   assert.ok(labels.includes("Post publicly") && labels.includes("Find helpers nearby"), "both options are shown, neither is the default");
   await nodes(tree, (node) => node.type === "button" && textOf(node) === "Post publicly")[0].props.onClick();
-  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[0])), ["publish_gig", { p_gig_id: "gig-1" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[0])), ["publish_gig", { p_gig_id: "gig-1", p_payment_methods: null }]);
 });
 
 test("Gig hub (owner, draft): Find helpers nearby moves the draft to the helper search", async () => {
-  const { rpcs, tree } = await openGig({ poster_id: user.id, status: "draft" });
+  const { rpcs, tree } = await openGig({ poster_id: user.id, status: "draft", payment_methods: ["cash"] });
   await nodes(tree, (node) => node.type === "button" && textOf(node) === "Find helpers nearby")[0].props.onClick();
-  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[0])), ["find_helpers_for_gig", { p_gig_id: "gig-1" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[0])), ["find_helpers_for_gig", { p_gig_id: "gig-1", p_payment_methods: null }]);
 });
 
 test("Gig hub: price negotiation in the chat is only open for a negotiable gig, never a fixed-price one", async () => {
@@ -1649,13 +1653,13 @@ test("Gig hub (helper, no offer yet): the offer form defaults to the budget and 
   assert.equal(amountInput.props.value, "50", "defaults to the posted budget");
   assert.match(textOf(form), /budget is 50 CAD/);
   await form.props.onSubmit({ preventDefault() {} });
-  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[0])), ["create_claim", { p_gig_id: "gig-1", p_offer_amount: 50, p_message: null }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[0])), ["create_claim", { p_gig_id: "gig-1", p_offer_amount: 50, p_message: null, p_payment_method: null }]);
 
   nodes(form, (node) => node.type === "input")[0].props.onChange({ target: { value: "42.5" } });
   nodes(form, (node) => node.type === "textarea")[0].props.onChange({ target: { value: "  I can come Saturday  " } });
   const edited = nodes(app.render(props), (node) => node.type === "form" && node.props["aria-label"] === "Make an offer")[0];
   await edited.props.onSubmit({ preventDefault() {} });
-  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[1])), ["create_claim", { p_gig_id: "gig-1", p_offer_amount: 42.5, p_message: "I can come Saturday" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[1])), ["create_claim", { p_gig_id: "gig-1", p_offer_amount: 42.5, p_message: "I can come Saturday", p_payment_method: null }]);
 });
 
 test("Gig hub (helper): an invalid offer amount is rejected in the UI without calling the server", async () => {
@@ -1764,6 +1768,7 @@ test("Post category chips select Cleaning, submit its unchanged value, and resto
     [(node) => node.props.type === "number", "10"],
     [(node) => node.props.type === "datetime-local", new Date(Date.now() + 86400000).toISOString().slice(0, 16)],
   ]) nodes(tree, predicate)[0].props.onChange({ target: { value } });
+  nodes(tree, (node) => node.type === "payment-methods-field")[0]?.props.onChange(["cash"]);
   tree = app.render(); button(tree, "Post Gig").props.onClick(); await flush();
   assert.equal(calls[0].name, "create_gig");
   assert.equal(calls[0].payload.p_service_type, "Cleaning");
@@ -1811,6 +1816,7 @@ test("Post Gig tag chips load for the category, toggle, clear on category change
     [(node) => node.props.type === "number", "10"],
     [(node) => node.props.type === "datetime-local", new Date(Date.now() + 86400000).toISOString().slice(0, 16)],
   ]) nodes(tree, predicate)[0].props.onChange({ target: { value } });
+  nodes(tree, (node) => node.type === "payment-methods-field")[0]?.props.onChange(["cash"]);
   tree = app.render(); button(tree, "Post Gig").props.onClick(); await flush();
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0].payload.p_tag_ids)), ["t-errand"], "only the tag selected under the final category is submitted");
 });
@@ -1851,6 +1857,7 @@ test("Post Gig offers 'Use my current location', filling a locality and submitti
     [(node) => node.props.type === "number", "10"],
     [(node) => node.props.type === "datetime-local", new Date(Date.now() + 86400000).toISOString().slice(0, 16)],
   ]) nodes(tree, predicate)[0].props.onChange({ target: { value } });
+  nodes(tree, (node) => node.type === "payment-methods-field")[0]?.props.onChange(["cash"]);
   tree = app.render(); button(tree, "Post Gig").props.onClick(); await flush();
   const payload = JSON.parse(JSON.stringify(calls[0].payload));
   assert.equal(payload.p_location_text, "Kävlinge, Sweden");
@@ -2700,6 +2707,7 @@ test("Post Gig sends the optional private address separately from the public loc
       [(node) => node.props.type === "datetime-local", new Date(Date.now() + 86400000).toISOString().slice(0, 16)],
       [(node) => node.type === "input" && node.props.maxLength === 300, typed],
     ]) nodes(tree, predicate)[0].props.onChange({ target: { value } });
+  nodes(tree, (node) => node.type === "payment-methods-field")[0]?.props.onChange(["cash"]);
     tree = app.render(); button(tree, "Post Gig").props.onClick(); await flush();
     assert.equal(calls[0].payload.p_private_address, expected);
     assert.equal(calls[0].payload.p_location_text, "Kävlinge", "public location text is independent of the private address");
@@ -3548,6 +3556,7 @@ async function openRequestForm({ search = "helper=HelperOne&category=Cleaning", 
       [(node) => node.props.type === "number", price ?? "40"],
       [(node) => node.props.type === "datetime-local", new Date(Date.now() + 86400000).toISOString().slice(0, 16)],
     ]) nodes(tree, predicate)[0].props.onChange({ target: { value } });
+  nodes(tree, (node) => node.type === "payment-methods-field")[0]?.props.onChange(["cash"]);
   };
   return { app, calls, destinations, stored, fill };
 }
@@ -3732,7 +3741,7 @@ test("The requested helper sees the request with Accept and Decline (fixed price
   assert.equal(nodes(tree, (node) => node.type === "form").length, 0, "a fixed-price request has no counteroffer");
   assert.match(textOf(tree), /Private request/);
   await buttonText(panel, "Accept").props.onClick();
-  assert.deepEqual(rpcs, [["accept_gig_request", { p_gig_id: "gig-1" }]]);
+  assert.deepEqual(rpcs, [["accept_gig_request", { p_gig_id: "gig-1", p_payment_method: null }]]);
   assert.deepEqual(confirms, [], "accepting needs no extra dialog");
 });
 
@@ -3753,7 +3762,7 @@ test("A negotiable request also offers a counteroffer through the existing offer
   assert.match(textOf(nodes(tree, (node) => node.props["aria-label"] === "Request for you")[0]), /Negotiable: 40 CAD.*counteroffer/);
   nodes(form, (node) => node.type === "input")[0].props.onChange({ target: { value: "55" } });
   await nodes(app.render({ id: "gig-1" }), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-  assert.deepEqual(rpcs, [["create_claim", { p_gig_id: "gig-1", p_offer_amount: 55, p_message: null }]]);
+  assert.deepEqual(rpcs, [["create_claim", { p_gig_id: "gig-1", p_offer_amount: 55, p_message: null, p_payment_method: null }]]);
   assert.match(textOf(form), /Send counteroffer/);
 });
 
@@ -3819,12 +3828,12 @@ test("A counteroffer reaches the poster as an ordinary proposal they can accept 
 });
 
 test("A draft request is sent from the gig page with the existing publish RPC", async () => {
-  const { tree, rpcs } = await openRequest({ asUser: "poster-1", gig: { status: "draft" } });
+  const { tree, rpcs } = await openRequest({ asUser: "poster-1", gig: { status: "draft", payment_methods: ["cash"] } });
   assert.match(textOf(tree), /This request is a draft/);
   assert.equal(buttonText(tree, "Post publicly"), undefined, "worded as sending, not publishing");
   assert.equal(buttonText(tree, "Find helpers nearby"), undefined, "a private request is not searched for");
   await buttonText(tree, "Send request").props.onClick();
-  assert.deepEqual(rpcs, [["publish_gig", { p_gig_id: "gig-1" }]]);
+  assert.deepEqual(rpcs, [["publish_gig", { p_gig_id: "gig-1", p_payment_methods: null }]]);
 });
 
 test("After the helper accepts, the ordinary gig lifecycle continues: START, chat, address, completion and payment all use the existing sections", async () => {
@@ -4354,7 +4363,7 @@ test("Chat negotiation: Propose a new price opens a small form, checks the amoun
   form = nodes(app.render(props), (node) => node.type === "form" && node.props["aria-label"] === "Propose a new price")[0];
   form.props.onSubmit({ preventDefault() {} });
   await flush(); await flush();
-  assert.deepEqual(rpcs, [["propose_price", { p_gig_id: "g1", p_amount: 120.5 }]]);
+  assert.deepEqual(rpcs, [["propose_price", { p_gig_id: "g1", p_amount: 120.5, p_payment_method: null }]]);
   assert.equal(changed, 1, "the gig page is told to refresh");
   assert.equal(nodes(app.render(props), (node) => node.type === "form" && node.props["aria-label"] === "Propose a new price").length, 0, "the form closes after a successful proposal");
 });
@@ -4396,7 +4405,7 @@ test("Chat negotiation: the propose control is hidden when the price cannot chan
 test("Gig page: the chat is told when the price can be negotiated (helper chosen, start not yet requested) and who the other person is", async () => {
   const chat = (tree) => nodes(tree, (node) => node.type === "chat-panel")[0];
   const selected = await openGig({ poster_id: user.id, selected_provider_id: "helper-1", agreed_amount: 55, amount: 50, price_type: "negotiable" });
-  assert.deepEqual({ ...chat(selected.tree).props.negotiation }, { open: true, agreedAmount: 55 }, "negotiate from the agreed price, not the original budget");
+  assert.deepEqual(JSON.parse(JSON.stringify(chat(selected.tree).props.negotiation)), { open: true, agreedAmount: 55, methods: [] }, "negotiate from the agreed price, not the original budget");
   assert.equal(chat(selected.tree).props.otherName, "@helper1");
   assert.equal(typeof chat(selected.tree).props.onPriceChanged, "function", "the page reloads the gig when a price is accepted");
   const asHelper = await openGig({ selected_provider_id: user.id, agreed_amount: 50, price_type: "negotiable" });
@@ -4546,7 +4555,12 @@ test("Repost: the form opens prefilled from the closed gig, asks for a new date,
 
   setField(app, dateInput, new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 16));
   button(app.render(), "Post Gig").props.onClick(); await flush();
+  assert.equal(calls.length, 0, "a gig that goes to helpers needs a payment method");
+  assert.match(textOf(nodes(app.render(), (node) => node.props.role === "alert")[0]), /at least one payment method/);
+  nodes(app.render(), (node) => node.type === "payment-methods-field")[0].props.onChange(["zelle", "cash"]);
+  button(app.render(), "Post Gig").props.onClick(); await flush();
   assert.equal(calls.length, 1);
+  assert.deepEqual([...calls[0].payload.p_payment_methods], ["zelle", "cash"]);
   const payload = calls[0].payload;
   assert.equal(calls[0].name, "create_gig");
   assert.equal(payload.p_request_id, "99999999-9999-4999-8999-999999999999", "a brand-new creation request, not the old gig");
@@ -4610,6 +4624,7 @@ test("Repost to the same helper: the private-request form keeps the helper's cat
   assert.equal(nodes(tree, (node) => node.type === "selection-chip" && node.props.role === "radio" && node.props.selected)[0].props.children, "Cleaning");
   assert.equal(nodes(tree, (node) => node.props.role === "note").length, 2, "the repost note and the private-request note");
   setField(app, dateInput, new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 16));
+  nodes(app.render(), (node) => node.type === "payment-methods-field")[0].props.onChange(["cash"]);
   button(app.render(), "Send request").props.onClick(); await flush();
   assert.equal(calls[0].payload.p_requested_helper_id, "helper-9");
   assert.deepEqual([...calls[0].payload.p_tag_ids], [], "tags belong to the gig's category and are re-picked for a private request");
@@ -5455,6 +5470,7 @@ test("Post a Gig: 'Save & Find Helpers Nearby' sends p_find_helpers and routes t
     [(node) => node.props.type === "number", "50"],
     [(node) => node.props.type === "datetime-local", new Date(Date.now() + 86400000).toISOString().slice(0, 16)],
   ]) nodes(tree, predicate)[0].props.onChange({ target: { value } });
+  nodes(tree, (node) => node.type === "payment-methods-field")[0]?.props.onChange(["cash"]);
   tree = app.render();
   button(tree, "Save & Find Helpers Nearby").props.onClick();
   await flush();
@@ -5550,7 +5566,7 @@ test("My Gigs: a received direct request shows under Direct Requests, and Intere
 
   button(section, "Interested").props.onClick();
   await flush();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([name]) => name === "respond_direct_request"))), [["respond_direct_request", { p_request_id: "dr-9", p_interested: true }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([name]) => name === "respond_direct_request"))), [["respond_direct_request", { p_request_id: "dr-9", p_interested: true, p_payment_method: null }]]);
 });
 
 test("SwipeCard: right commits the positive answer, left the negative, and a short, vertical or disabled swipe does nothing", async () => {
@@ -5607,8 +5623,8 @@ test("My Gigs: a pending direct request can be swiped (right = Interested, left 
   assert.equal(answered.props.enabled, false, "already answered: no gesture");
   pending.props.onSwipeRight(); pending.props.onSwipeLeft();
   assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([name]) => name === "respond_direct_request"))), [
-    ["respond_direct_request", { p_request_id: "dr-1", p_interested: true }],
-    ["respond_direct_request", { p_request_id: "dr-1", p_interested: false }],
+    ["respond_direct_request", { p_request_id: "dr-1", p_interested: true, p_payment_method: null }],
+    ["respond_direct_request", { p_request_id: "dr-1", p_interested: false, p_payment_method: null }],
   ]);
   assert.equal(button(pending, "Interested") !== undefined && button(pending, "Decline") !== undefined, true, "the buttons stay as the non-gesture way to answer");
 });
@@ -5641,7 +5657,7 @@ test("My Gigs: Direct Requests are a deck, one waiting request at a time, with a
   assert.match(textOf(cards[1]), /Rake leaves/);
   assert.match(textOf(section), /Answered/);
   cards[0].props.onSwipeRight();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([name]) => name === "respond_direct_request"))), [["respond_direct_request", { p_request_id: "dr-1", p_interested: true }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([name]) => name === "respond_direct_request"))), [["respond_direct_request", { p_request_id: "dr-1", p_interested: true, p_payment_method: null }]]);
 });
 
 test("My Gigs: Not now sends the waiting request to the back of the deck without answering it", async () => {
@@ -5711,7 +5727,7 @@ test("My Gigs: a received direct request's Decline button calls respond_direct_r
   const section = sectionNamed(tree, "Direct Requests");
   button(section, "Decline").props.onClick();
   await flush();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([name]) => name === "respond_direct_request"))), [["respond_direct_request", { p_request_id: "dr-9", p_interested: false }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([name]) => name === "respond_direct_request"))), [["respond_direct_request", { p_request_id: "dr-9", p_interested: false, p_payment_method: null }]]);
 });
 
 // ---- Proof photos (migration 0035) ----
@@ -6716,6 +6732,7 @@ async function guestPost({ signedIn = false, search = "", draft = null, fill = t
     [(node) => node.props.type === "number", "50"],
     [(node) => node.props.type === "datetime-local", "2099-01-01T10:00"],
   ]) nodes(tree, predicate)[0].props.onChange({ target: { value } });
+  nodes(tree, (node) => node.type === "payment-methods-field")[0]?.props.onChange(["cash"]);
   return { app, calls, pushed, replaced, store, tree: () => app.render() };
 }
 
@@ -6779,4 +6796,114 @@ test("Post a Gig gate: signed out can open /post, but a private request or repos
     app.render();
     assert.deepEqual(replaced, expected, `${search || "plain"} signedIn=${signedIn} completed=${completed}`);
   }
+});
+
+// ===========================================================================
+// ESG-PAY-001: payment methods
+// ===========================================================================
+test("Payment methods: six in a fixed order, Pay through ESG cannot be ticked, and picks are validated", () => {
+  const lib = paymentMethodsLib;
+  assert.deepEqual(lib.PAYMENT_METHODS.map((method) => method.label), ["Cash", "Zelle", "Interac e-Transfer", "Cash App", "PayPal", "Pay through ESG"]);
+  assert.deepEqual(lib.toggleMethod(["zelle"], "cash"), ["cash", "zelle"], "kept in the fixed order");
+  assert.deepEqual(lib.toggleMethod(["cash", "zelle"], "cash"), ["zelle"]);
+  assert.deepEqual(lib.toggleMethod(["cash"], "pay_through_esg"), ["cash"], "coming soon, not selectable");
+  assert.deepEqual(lib.cleanMethods(["paypal", "paypal", "bitcoin", "cash", 7]), ["cash", "paypal"]);
+  assert.deepEqual(lib.pickableMethods(["cash", "pay_through_esg"]), ["cash"]);
+  assert.equal(lib.paymentPickProblem([], null), null, "a gig from before payment methods needs none");
+  assert.equal(lib.paymentPickProblem(["cash", "zelle"], null), "Choose a payment method.");
+  assert.equal(lib.paymentPickProblem(["cash", "zelle"], "paypal"), "Choose a payment method.", "only an offered method");
+  assert.equal(lib.paymentPickProblem(["cash", "zelle"], "zelle"), null);
+  assert.equal(lib.defaultPick(["cash"]), "cash");
+  assert.equal(lib.defaultPick(["cash", "zelle"]), null);
+  assert.equal(lib.paymentMethodsLabel(["cash", "interac_e_transfer"]), "Cash, Interac e-Transfer");
+});
+
+test("Gig hub (helper): an offer on a gig with several payment methods needs one picked, then sends it", async () => {
+  const { app, rpcs, tree, props } = await openGig({ amount: 50, payment_methods: ["cash", "zelle"] });
+  assert.match(textOf(tree), /Pays by Cash, Zelle/);
+  const form = nodes(tree, (node) => node.type === "form" && node.props["aria-label"] === "Make an offer")[0];
+  await form.props.onSubmit({ preventDefault() {} });
+  assert.equal(rpcs.length, 0, "no method picked, nothing sent");
+  assert.match(textOf(nodes(app.render(props), (node) => node.props.role === "alert")[0]), /Choose a payment method/);
+  nodes(app.render(props), (node) => node.type === "payment-method-choice")[0].props.onChange("zelle");
+  const picked = nodes(app.render(props), (node) => node.type === "form" && node.props["aria-label"] === "Make an offer")[0];
+  await picked.props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[0])), ["create_claim", { p_gig_id: "gig-1", p_offer_amount: 50, p_message: null, p_payment_method: "zelle" }]);
+});
+
+test("Gig hub (helper): a gig with a single payment method sends it without asking", async () => {
+  const { rpcs, tree } = await openGig({ amount: 50, payment_methods: ["paypal"] });
+  const form = nodes(tree, (node) => node.type === "form" && node.props["aria-label"] === "Make an offer")[0];
+  await form.props.onSubmit({ preventDefault() {} });
+  assert.equal(rpcs[0][1].p_payment_method, "paypal");
+});
+
+test("Gig hub (owner, draft): a draft saved without a payment method needs one before it is posted or sent to helpers", async () => {
+  const { app, rpcs, tree, props } = await openGig({ poster_id: user.id, status: "draft", payment_methods: [] });
+  const field = nodes(tree, (node) => node.type === "payment-methods-field")[0];
+  assert.ok(field, "the draft asks for methods");
+  await nodes(tree, (node) => node.type === "button" && textOf(node) === "Post publicly")[0].props.onClick();
+  assert.equal(rpcs.length, 0);
+  assert.match(textOf(nodes(app.render(props), (node) => node.props.role === "alert")[0]), /at least one payment method/);
+  nodes(app.render(props), (node) => node.type === "payment-methods-field")[0].props.onChange(["cash", "paypal"]);
+  await nodes(app.render(props), (node) => node.type === "button" && textOf(node) === "Find helpers nearby")[0].props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(rpcs[0])), ["find_helpers_for_gig", { p_gig_id: "gig-1", p_payment_methods: ["cash", "paypal"] }]);
+});
+
+test("Gig hub: the agreed price is shown with the agreed payment method", async () => {
+  const { tree } = await openGig({ poster_id: user.id, selected_provider_id: "helper-1", agreed_amount: 40, amount: 50, payment_methods: ["cash", "zelle"], agreed_payment_method: "zelle" });
+  assert.match(textOf(tree), /Agreed 40 CAD · Zelle/);
+});
+
+test("A private request that offers several payment methods asks the helper to pick one before Accept", async () => {
+  const { tree, rpcs, again } = await openRequest({ gig: { payment_methods: ["cash", "interac_e_transfer"] } });
+  await buttonText(tree, "Accept").props.onClick();
+  assert.equal(rpcs.length, 0);
+  assert.match(textOf(nodes(again(), (node) => node.props.role === "alert")[0]), /Choose a payment method/);
+  nodes(again(), (node) => node.type === "payment-method-choice")[0].props.onChange("interac_e_transfer");
+  await buttonText(again(), "Accept").props.onClick();
+  assert.deepEqual(rpcs, [["accept_gig_request", { p_gig_id: "gig-1", p_payment_method: "interac_e_transfer" }]]);
+});
+
+test("Browse: a fixed-price gig with several payment methods opens the confirm step; with one it sends that method at once", async () => {
+  const run = async (methods) => {
+    const calls = [];
+    const gigs = [swipeGig({ id: "g1", price_type: "fixed", amount: 50, payment_methods: methods })];
+    const client = {
+      from: () => ({ select: () => ({ eq: () => ({ order: async () => ({ data: gigs, error: null }) }) }) }),
+      rpc: async (name, args) => { calls.push([name, args]); return { error: null }; },
+    };
+    const app = await component("src/app/browse/page.tsx", "BrowseInner", { client, mocks: { "@/components/AcceptConfirm": { default: "accept-confirm" } } });
+    app.render(); await flush();
+    nodes(app.render(), (node) => node.type === "gig-tile")[0].props.onRequestAccept();
+    await flush();
+    return { calls: JSON.parse(JSON.stringify(calls)), confirm: nodes(app.render(), (node) => node.type === "accept-confirm")[0] };
+  };
+  const several = await run(["cash", "zelle"]);
+  assert.ok(several.confirm, "a method has to be picked first");
+  assert.deepEqual(several.calls, []);
+  const one = await run(["cash"]);
+  assert.equal(one.confirm, undefined);
+  assert.deepEqual(one.calls, [["create_claim", { p_gig_id: "g1", p_offer_amount: 50, p_message: null, p_payment_method: "cash" }]]);
+});
+
+test("AcceptConfirm: Confirm waits for a payment method when the gig offers several, and passes it on", async () => {
+  const app = await component("src/components/AcceptConfirm.tsx", "AcceptConfirm", {});
+  const sent = [];
+  const gig = { id: "g1", title: "Rake", price_type: "fixed", amount: 50, payment_methods: ["cash", "zelle"] };
+  const props = { gig, busy: false, error: null, onConfirm: (...args) => sent.push(args), onCancel() {} };
+  let tree = app.render(props);
+  assert.equal(button(tree, "Confirm").props.disabled, true);
+  nodes(tree, (node) => node.type === "payment-method-choice")[0].props.onChange("zelle");
+  tree = app.render(props);
+  assert.equal(button(tree, "Confirm").props.disabled, false);
+  button(tree, "Confirm").props.onClick();
+  assert.deepEqual(sent, [[50, null, "zelle"]]);
+});
+
+test("Chat negotiation: a proposal can change only the payment method, and shows the method it proposes", async () => {
+  const lib = (await import("../src/lib/negotiation.ts"));
+  assert.match(lib.proposalAmountError("100", 100), /already the agreed price/);
+  assert.equal(lib.proposalAmountError("100", 100, true), null, "same price is fine when the method changes");
+  assert.match(lib.proposalAmountError("abc", 100, true), /positive price/);
 });

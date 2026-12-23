@@ -1,3 +1,5 @@
+import { cleanMethods } from "./payment-methods.ts";
+
 // A gig someone filled in before signing in. Posting needs an account, but the form does not: the
 // details are kept here (this device only, for a day) while the visitor signs in or registers, then
 // restored into the form -- or turned into a saved gig -- once they are back. The photo cannot be kept.
@@ -18,6 +20,7 @@ export interface GuestGigDraft {
   lng: number | null;
   private_address: string;
   tag_ids: string[];
+  payment_methods: string[];
   had_photo: boolean;
   // The helper the visitor chose just before being asked to sign in (Find Helpers Nearby).
   helper_pick: { id: string; username: string } | null;
@@ -53,6 +56,7 @@ export function readGuestDraft(storage?: KeyValueStorage, now = Date.now()): Gue
       lng: coordinate(value.lng),
       private_address: text(value.private_address).slice(0, 300),
       tag_ids: Array.isArray(value.tag_ids) ? value.tag_ids.filter((id: unknown) => typeof id === "string").slice(0, 8) : [],
+      payment_methods: cleanMethods(value.payment_methods),
       had_photo: value.had_photo === true,
       helper_pick: pick && typeof pick.id === "string" && /^[A-Za-z0-9_]{1,40}$/.test(text(pick.username)) ? { id: pick.id, username: pick.username } : null,
       expires: value.expires,
@@ -72,7 +76,7 @@ export function draftToRequest(draft: GuestGigDraft) {
     p_title: draft.title.trim(), p_description: draft.description.trim(), p_amount: Number(draft.amount),
     p_price_type: draft.price_type, p_scheduled_at: draft.scheduled_at ? new Date(draft.scheduled_at).toISOString() : null,
     p_location_text: draft.location_text.trim(), p_lat: draft.lat, p_lng: draft.lng,
-    p_photo_url: null, p_publish: false, p_tag_ids: draft.tag_ids,
+    p_photo_url: null, p_publish: false, p_tag_ids: draft.tag_ids, p_payment_methods: draft.payment_methods,
     p_private_address: draft.private_address.trim() || null, p_find_helpers: true,
   };
 }
