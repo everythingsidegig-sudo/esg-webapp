@@ -21,6 +21,9 @@ export default function ProofPhotos({ gigId, userId, canAdd, helperName }: {
   const supabase = createClient();
   const [photos, setPhotos] = useState<GigProofPhoto[]>([]);
   const [urls, setUrls] = useState<Record<string, string>>({});
+  // The photo the helper just chose, shown straight away from their own device. It also stands in
+  // whenever the private link for a stored photo can't be made, so they always see what they added.
+  const [previews, setPreviews] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,11 +38,12 @@ export default function ProofPhotos({ gigId, userId, canAdd, helperName }: {
       const rows = (data as GigProofPhoto[] | null) ?? [];
       setPhotos(rows);
       if (rows.length > 0) {
-        const { data: signed } = await supabase.storage.from(PROOF_BUCKET).createSignedUrls(rows.map((row) => row.storage_path), SIGNED_URL_SECONDS);
+        const { data: signed, error: signError } = await supabase.storage.from(PROOF_BUCKET).createSignedUrls(rows.map((row) => row.storage_path), SIGNED_URL_SECONDS);
         if (!active) return;
         const next: Record<string, string> = {};
         for (const item of signed ?? []) if (item.path && item.signedUrl) next[item.path] = item.signedUrl;
         setUrls(next);
+        if (signError || rows.some((row) => !next[row.storage_path])) setError("Some photos couldn't be shown. Check your connection and reload the page.");
       }
       setLoaded(true);
     }
@@ -63,6 +67,7 @@ export default function ProofPhotos({ gigId, userId, canAdd, helperName }: {
       setError(rpcActionError(saveError));
       return;
     }
+    try { setPreviews((current) => ({ ...current, [path]: URL.createObjectURL(file) })); } catch { /* no preview: the stored photo is still loaded below */ }
     setBusy(false);
     setReload((value) => value + 1);
   }
@@ -89,21 +94,25 @@ export default function ProofPhotos({ gigId, userId, canAdd, helperName }: {
       {canAdd && <p className="text-sm text-neutral-500">Add photos that show the finished work. Only you and the poster can see them. Up to {MAX_PROOF_PHOTOS}.</p>}
       {photos.length > 0 && (
         <ul className="grid grid-cols-3 gap-2">
-          {photos.map((photo) => (
+          {photos.map((photo) => {
+            const src = urls[photo.storage_path] ?? previews[photo.storage_path];
+            return (
             <li key={photo.id} className="space-y-1">
-              {urls[photo.storage_path]
-                ? <a href={urls[photo.storage_path]} target="_blank" rel="noreferrer"><img src={urls[photo.storage_path]} alt="Proof of the finished work" className="aspect-square w-full rounded-xl object-cover" /></a>
-                : <div className="aspect-square w-full rounded-xl bg-neutral-100" />}
+              {src
+                ? <a href={src} target="_blank" rel="noreferrer"><img src={src} alt="Proof of the finished work" className="aspect-square w-full rounded-xl object-cover" /></a>
+                : <div className="flex aspect-square w-full items-center justify-center rounded-xl bg-neutral-100 p-1 text-center text-xs text-neutral-500">{loaded ? "Couldn't load this photo" : "Loading…"}</div>}
               {photo.uploader_id === userId && (
                 <button type="button" disabled={busy} onClick={() => void remove(photo)} className="text-xs font-medium text-red-700 disabled:opacity-60">Remove</button>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
+      {canAdd && mine > 0 && <p className="text-sm text-neutral-600">{mine} of {MAX_PROOF_PHOTOS} photos added. {mine === 1 ? "It is" : "They are"} visible to the poster.</p>}
       {canAdd && mine < MAX_PROOF_PHOTOS && (
         <label className="flex min-h-11 w-full cursor-pointer items-center justify-center rounded-xl border border-brand-600 px-4 py-2.5 text-center font-medium text-brand-700 hover:bg-brand-50">
-          {busy ? "Uploading…" : "Add a photo"}
+          {busy ? "Uploading…" : mine > 0 ? "Add another photo" : "Add a photo"}
           <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} className="sr-only" aria-label="Add a photo"
             onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void add(file); }} />
         </label>

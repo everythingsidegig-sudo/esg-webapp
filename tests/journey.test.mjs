@@ -221,7 +221,7 @@ test("a remembered helper destination is one-shot, expires, and is re-validated 
 
 test("only helper-profile destinations are ever stored, and tampered storage is ignored", () => {
   const now = 1_800_000_000_000;
-  for (const refused of ["/post", "/my-gigs", "/", "https://evil.invalid/profile/x", "//evil.invalid", "/profile/a/b", "", null]) {
+  for (const refused of ["/post/find-helpers", "/post/other", "/my-gigs", "/", "https://evil.invalid/profile/x", "//evil.invalid", "/profile/a/b", "", null]) {
     const storage = fakeStorage();
     assert.equal(rememberAuthDestination(refused, storage, now), false, String(refused));
     assert.equal(storage.map.size, 0);
@@ -233,6 +233,12 @@ test("only helper-profile destinations are ever stored, and tampered storage is 
   ]) {
     assert.equal(takeAuthDestination(fakeStorage({ [AUTH_DESTINATION_KEY]: tampered }), now), null, tampered);
   }
+  for (const allowed of ["/post", "/post/find-helpers?draft=1"]) {
+    const storage = fakeStorage();
+    assert.equal(rememberAuthDestination(allowed, storage, now), true, allowed);
+    assert.equal(takeAuthDestination(storage, now), allowed, "a gig started signed out resumes after sign-in or registration");
+  }
+  assert.equal(rememberAuthDestination("/post?helper=Someone", fakeStorage(), now), false, "private requests are not resumed this way");
   const broken = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); }, removeItem() { throw new Error("blocked"); } };
   assert.equal(rememberAuthDestination("/profile/HelperOne", broken, now), false, "unavailable storage never throws");
   assert.equal(takeAuthDestination(broken, now), null);

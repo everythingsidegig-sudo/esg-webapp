@@ -451,11 +451,6 @@ function GigDetails({ id }: { id: string }) {
 
       {(isPoster || isSelectedProvider) && gig.selected_provider_id && (
         <>
-          {(gig.status === "active" || gig.status === "in_progress") && (
-            <a href="#messages" className="flex min-h-11 w-full items-center justify-center rounded-xl border border-brand-600 px-4 py-2.5 text-center font-medium text-brand-700 hover:bg-brand-50">
-              {isPoster ? "Message helper" : "Message poster"}
-            </a>
-          )}
           {/* ESG-SAFE-001/002: Block only. Disallowed while in progress / awaiting payment / disputed
               -- resolve or exit first (EXIT GIG already covers a safety concern mid-gig). */}
           {gig.status !== "in_progress" && gig.status !== "awaiting_payment" && gig.status !== "disputed" && (() => {

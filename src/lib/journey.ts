@@ -7,7 +7,7 @@ export function safeNext(value: string | null | undefined): string {
     if (/[\\\u0000-\u001f\u007f]/.test(decoded) || decoded.startsWith("//")) return "/";
     const url = new URL(value, "https://esg.invalid");
     if (url.origin !== "https://esg.invalid") return "/";
-    if (!/^\/(?:post|browse|location|my-gigs|profile|need-help|messages|find-helper|services)?$/.test(url.pathname)
+    if (!/^\/(?:post(?:\/find-helpers)?|browse|location|my-gigs|profile|need-help|messages|find-helper|services)?$/.test(url.pathname)
         && !/^\/gigs\/[0-9a-f-]{36}$/i.test(url.pathname)
         && !/^\/profile\/[A-Za-z0-9_]+$/.test(url.pathname)) return "/";
     return url.pathname + url.search + url.hash;
@@ -106,6 +106,14 @@ export function isHelperProfileDestination(value: string | null | undefined): bo
   } catch { return false; }
 }
 
+// Where a visitor who started a gig signed out returns after signing in or registering: the form, or
+// the helper deck for the gig they just filled in (see lib/gig-draft.ts).
+export function isPostResumeDestination(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const safe = safeNext(value);
+  return safe === "/post" || safe === "/post/find-helpers?draft=1";
+}
+
 // Link to a helper profile that also carries the search context (the category
 // the visitor was browsing) so the profile can lead back to the same results.
 export function helperProfileHref(username: string, category?: string | null): string | null {
@@ -132,7 +140,7 @@ const AUTH_DESTINATION_TTL_MS = 30 * 60 * 1000;
 type KeyValueStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export function rememberAuthDestination(destination: string | null | undefined, storage?: KeyValueStorage, now = Date.now()): boolean {
-  if (!destination || !isHelperProfileDestination(destination)) return false;
+  if (!destination || !(isHelperProfileDestination(destination) || isPostResumeDestination(destination))) return false;
   try {
     (storage ?? localStorage).setItem(AUTH_DESTINATION_KEY, JSON.stringify({ path: safeNext(destination), expires: now + AUTH_DESTINATION_TTL_MS }));
     return true;
@@ -148,6 +156,6 @@ export function takeAuthDestination(storage?: KeyValueStorage, now = Date.now())
     if (!raw) return null;
     const value = JSON.parse(raw);
     if (typeof value?.path !== "string" || typeof value.expires !== "number" || value.expires < now) return null;
-    return isHelperProfileDestination(value.path) ? safeNext(value.path) : null;
+    return isHelperProfileDestination(value.path) || isPostResumeDestination(value.path) ? safeNext(value.path) : null;
   } catch { return null; }
 }

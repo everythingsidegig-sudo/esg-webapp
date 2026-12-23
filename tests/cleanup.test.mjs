@@ -20,6 +20,7 @@ import * as disputeLib from "../src/lib/disputes.ts";
 import * as serviceSyncLib from "../src/lib/service-sync.ts";
 import * as startFlowLib from "../src/lib/start-flow.ts";
 import * as swipeLib from "../src/lib/swipe.ts";
+import * as gigDraftLib from "../src/lib/gig-draft.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
 // location.ts has extension-less relative imports (./journey, ./geocoding) that
@@ -123,6 +124,11 @@ async function component(path, name, overrides = {}) {
     "@/components/DisputePanel": { default: "dispute-panel" },
     "@/lib/disputes": disputeLib,
     "@/lib/service-sync": serviceSyncLib,
+    // The real draft rules, kept in the same fake storage the page under test is given.
+    "@/lib/gig-draft": { ...gigDraftLib,
+      saveGuestDraft: (draft) => gigDraftLib.saveGuestDraft(draft, overrides.storage),
+      readGuestDraft: () => gigDraftLib.readGuestDraft(overrides.storage),
+      clearGuestDraft: () => gigDraftLib.clearGuestDraft(overrides.storage) },
     // Screen tests only: eligibility is stood in by the fixtures' `skills`. The real matching, on selected
     // services, is lib/helper-offers.ts and has its own tests below.
     "@/lib/helper-offers": {
@@ -1692,14 +1698,14 @@ test("Gig hub (owner, open): each proposal shows username, reputation, offer, me
   assert.match(text, /Accept offer/);
 });
 
-test("Gig hub (accepted): poster and accepted helper both see agreed price, private address and a Message button", async () => {
-  for (const [asUser, fields, other] of [[user.id, { poster_id: user.id, selected_provider_id: "helper-1" }, "Message helper"], [user.id, { selected_provider_id: user.id }, "Message poster"]]) {
+test("Gig hub (accepted): poster and accepted helper both see agreed price, private address, and the chat is already on the page", async () => {
+  for (const [asUser, fields] of [[user.id, { poster_id: user.id, selected_provider_id: "helper-1" }], [user.id, { selected_provider_id: user.id }]]) {
     const addressQueries = [];
     const { tree } = await openGig({ amount: 50, agreed_amount: 40, ...fields }, { address: "Storgatan 1, 2tr", addressQueries }, asUser);
     assert.match(textOf(nodes(tree, (node) => node.props["aria-label"] === "Private address")[0]), /Storgatan 1, 2tr/);
     assert.match(textOf(tree), /Agreed 40 CAD/);
     assert.match(textOf(tree), /budget 50 CAD/);
-    assert.ok(nodes(tree, (node) => node.type === "a" && node.props.href === "#messages" && textOf(node) === other).length === 1);
+    assert.equal(nodes(tree, (node) => node.type === "a" && node.props.href === "#messages").length, 0, "no Message button: the chat is on the same screen");
     assert.deepEqual(addressQueries, ["gig-1"]);
   }
 });
@@ -3317,7 +3323,7 @@ test("Sign In reached from a helper profile says so, offers Continue browsing, a
 });
 
 test("Sign In never treats other or external destinations as a helper journey", async () => {
-  for (const next of ["/post", "/need-help", "https://evil.invalid/profile/HelperOne", "//evil.invalid/profile/HelperOne", "/profile/Helper/One", "/profile"]) {
+  for (const next of ["/post/find-helpers", "/post/other", "/need-help", "https://evil.invalid/profile/HelperOne", "//evil.invalid/profile/HelperOne", "/profile/Helper/One", "/profile"]) {
     const { tree, storage } = await openSignIn(next);
     assert.equal(nodes(tree, (node) => node.props.role === "status").length, 0, `no helper notice for ${next}`);
     nodes(tree, (node) => node.type === "a" && node.props.children === "Register")[0].props.onClick();
@@ -4084,18 +4090,9 @@ test("friendlyError: 42501 is a permission message unless our own function says 
 // .touch-link is `display: inline-flex` and sits outside Tailwind's layers, so it beats `block` and
 // makes `text-center` a no-op: the label hugged the left edge of its box. Link-styled buttons that
 // fill their row use an explicit flex centering instead.
-test("Gig page: the Message helper link and the proposal's View profile link center their text and keep a touch-size target", async () => {
+test("Gig page: the proposal's View profile link centers its text and keeps a touch-size target, and there is no separate Message button", async () => {
   const accepted = await openGig({ poster_id: user.id, selected_provider_id: "helper-1" });
-  const message = nodes(accepted.tree, (node) => node.type === "a" && node.props.href === "#messages")[0];
-  assert.ok(message, "the Message link is there");
-  for (const cls of [message.props.className]) {
-    assert.match(cls, /\bflex\b/);
-    assert.match(cls, /\bjustify-center\b/);
-    assert.match(cls, /\bitems-center\b/);
-    assert.match(cls, /\bmin-h-11\b/, "44px touch target");
-    assert.match(cls, /\bpx-4\b/, "horizontal padding so the label never touches the border");
-    assert.doesNotMatch(cls, /\btouch-link\b/, "touch-link (inline-flex) overrides block and text-center");
-  }
+  assert.equal(nodes(accepted.tree, (node) => node.type === "a" && node.props.href === "#messages").length, 0);
   const claims = [{ id: "c1", gig_id: "gig-1", provider_id: "helper-1", state: "pending", offer_amount: 40, created_at: "2026-10-01T10:00:00Z" }];
   const open = await openGig({ poster_id: user.id }, { claims });
   const profileLink = nodes(open.tree, (node) => node.type === "a" && /View profile/.test(textOf(node)));
@@ -5279,7 +5276,7 @@ function findHelpersClient({ gig = findHelpersGig(), profiles = [], activeReques
 test("Find Helpers Nearby: fetches the saved gig and shows its summary, radius, and the first matching provider", async () => {
   const app = await component("src/app/post/find-helpers/page.tsx", "FindHelpersInner", {
     client: findHelpersClient({ profiles: [providerProfile()] }),
-    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }) } },
+    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }), useRouter: () => ({ replace() {}, push() {} }) } },
   });
   app.render(); await flush();
   app.render(); await flush();
@@ -5297,7 +5294,7 @@ test("Find Helpers Nearby: fetches the saved gig and shows its summary, radius, 
 test("Find Helpers Nearby: a provider with an existing active request is excluded from the deck entirely (avoids re-contacting)", async () => {
   const app = await component("src/app/post/find-helpers/page.tsx", "FindHelpersInner", {
     client: findHelpersClient({ profiles: [providerProfile(), providerProfile({ id: "provider-2", username: "HelperTwo" })], activeRequests: ["provider-1"] }),
-    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }) } },
+    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }), useRouter: () => ({ replace() {}, push() {} }) } },
   });
   app.render(); await flush();
   app.render(); await flush();
@@ -5311,7 +5308,7 @@ test("Find Helpers Nearby: Send Gig calls send_direct_request, shows a toast, an
   const rpcCalls = [];
   const app = await component("src/app/post/find-helpers/page.tsx", "FindHelpersInner", {
     client: findHelpersClient({ profiles: [providerProfile(), providerProfile({ id: "provider-2", username: "HelperTwo" })], rpcCalls }),
-    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }) } },
+    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }), useRouter: () => ({ replace() {}, push() {} }) } },
   });
   app.render(); await flush();
   app.render(); await flush();
@@ -5328,7 +5325,7 @@ test("Find Helpers Nearby: Send Gig calls send_direct_request, shows a toast, an
 test("Find Helpers Nearby: a failed send surfaces an error toast and does not advance the deck", async () => {
   const app = await component("src/app/post/find-helpers/page.tsx", "FindHelpersInner", {
     client: findHelpersClient({ profiles: [providerProfile()], rpcError: { code: "P0001", message: "That provider isn't available for requests." } }),
-    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }) } },
+    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }), useRouter: () => ({ replace() {}, push() {} }) } },
   });
   app.render(); await flush();
   app.render(); await flush();
@@ -5346,7 +5343,7 @@ test("Find Helpers Nearby: Skip advances the deck locally with no RPC call", asy
   const rpcCalls = [];
   const app = await component("src/app/post/find-helpers/page.tsx", "FindHelpersInner", {
     client: findHelpersClient({ profiles: [providerProfile(), providerProfile({ id: "provider-2", username: "HelperTwo" })], rpcCalls }),
-    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }) } },
+    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams({ gig: "gig-1" }), useRouter: () => ({ replace() {}, push() {} }) } },
   });
   app.render(); await flush();
   app.render(); await flush();
@@ -5361,11 +5358,76 @@ test("Find Helpers Nearby: Skip advances the deck locally with no RPC call", asy
 test("Find Helpers Nearby: an invalid or missing gig shows an error instead of a blank deck", async () => {
   const app = await component("src/app/post/find-helpers/page.tsx", "FindHelpersInner", {
     client: findHelpersClient(),
-    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams() } },
+    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams(), useRouter: () => ({ replace() {}, push() {} }) } },
   });
   app.render(); await flush();
   const tree = app.render();
   assert.match(textOf(tree), /No gig was specified/);
+});
+
+
+// ---- Gig started signed out: helpers can be browsed, an account is asked for when one is picked ----
+const draftFixture = (extra = {}) => ({ request_id: "r1", service_type: "Cleaning", title: "Clean flat", description: "", amount: "50", price_type: "fixed",
+  scheduled_at: "2027-01-01T10:00", location_text: "Kävlinge", lat: 55.8, lng: 13.1, private_address: "", tag_ids: [], had_photo: false, helper_pick: null, ...extra });
+async function openDraftDeck({ signedIn = false, draft = draftFixture(), rpc } = {}) {
+  const store = new Map(), calls = [], pushed = [], tables = [];
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  if (draft) gigDraftLib.saveGuestDraft(draft, storage);
+  const client = {
+    from: (table) => { tables.push(table); const q = { select: () => q, contains: () => q, neq: () => q, then: (ok) => Promise.resolve({ data: [providerProfile()], error: null }).then(ok) }; return q; },
+    rpc: async (name, args) => { calls.push([name, JSON.parse(JSON.stringify(args))]); return (rpc && rpc(name, args)) ?? { data: [{ gigs_worked_count: 0, wom_percentage: null }], error: null }; },
+  };
+  const app = await component("src/app/post/find-helpers/page.tsx", "FindHelpersInner", {
+    client, storage,
+    mocks: { "next/navigation": { useSearchParams: () => new URLSearchParams("draft=1"), useRouter: () => ({ push: (url) => pushed.push(url), replace: (url) => pushed.push(url) }) } },
+  });
+  if (!signedIn) { app.auth.user = null; app.auth.profile = null; }
+  app.render(); await flush(); app.render(); await flush();
+  return { app, tree: app.render(), store, calls, pushed, tables };
+}
+
+test("Find Helpers Nearby, signed out: helpers are shown for the gig just typed in, and picking one asks for sign-in", async () => {
+  const { tree, store, pushed, tables, calls } = await openDraftDeck();
+  assert.match(textOf(tree), /Clean flat/);
+  const card = nodes(tree, (node) => node.type === "provider-card")[0];
+  assert.equal(card.props.profile.username, "HelperOne");
+  assert.ok(!tables.includes("gigs") && !tables.includes("direct_requests"), "nothing about a saved gig is read: none exists yet");
+  assert.deepEqual(calls.filter(([name]) => name === "create_gig" || name === "send_direct_request"), []);
+  for (const choose of ["onSendGig", "onView"]) {
+    pushed.length = 0;
+    card.props[choose]();
+    assert.deepEqual(pushed, [`/auth/sign-in?next=${encodeURIComponent("/post/find-helpers?draft=1")}`], `${choose} asks for sign-in`);
+    assert.equal(JSON.parse(store.get("esg:guest-gig-draft")).helper_pick.id, "provider-1", "the chosen helper is remembered");
+  }
+  assert.ok(nodes(tree, (node) => node.type === "a" && node.props.href === "/post").length > 0, "a way back to the form, not to My Gigs");
+});
+
+test("Find Helpers Nearby, back from sign-in: the gig is saved, sent to the helper chosen earlier, and the deck carries on", async () => {
+  const { calls, pushed, store } = await openDraftDeck({ signedIn: true, draft: draftFixture({ helper_pick: { id: "provider-1", username: "HelperOne" } }),
+    rpc: (name) => name === "create_gig" ? { data: { id: "11111111-1111-1111-1111-111111111111", status: "saved_non_public" }, error: null } : undefined });
+  const created = calls.find(([name]) => name === "create_gig")[1];
+  assert.equal(created.p_find_helpers, true);
+  assert.equal(created.p_publish, false);
+  assert.equal(created.p_request_id, "r1", "the same request id, so it can never be created twice");
+  assert.equal(created.p_amount, 50);
+  assert.deepEqual(calls.find(([name]) => name === "send_direct_request")[1], { p_gig_id: "11111111-1111-1111-1111-111111111111", p_provider_id: "provider-1" });
+  assert.deepEqual(pushed, ["/post/find-helpers?gig=11111111-1111-1111-1111-111111111111&sent=HelperOne"]);
+  assert.equal(store.has("esg:guest-gig-draft"), false, "the stored copy is cleared once the gig is saved");
+});
+
+test("Find Helpers Nearby, back from sign-in: a gig the server refuses is explained and kept for editing, and nothing is sent", async () => {
+  const { calls, pushed, store, tree } = await openDraftDeck({ signedIn: true, draft: draftFixture({ helper_pick: { id: "provider-1", username: "HelperOne" } }),
+    rpc: (name) => name === "create_gig" ? { data: null, error: { code: "22023", message: "Pick a future date/time before posting." } } : undefined });
+  assert.deepEqual(calls.filter(([name]) => name === "send_direct_request"), []);
+  assert.deepEqual(pushed, []);
+  assert.ok(store.has("esg:guest-gig-draft"), "the details stay, so the form can fix them");
+  assert.match(textOf(tree), /future date|couldn't save/i);
+});
+
+test("Find Helpers Nearby, signed out with nothing kept: says so and leads back to the form", async () => {
+  const { tree } = await openDraftDeck({ draft: null });
+  assert.match(textOf(tree), /weren't kept on this device/);
+  assert.ok(nodes(tree, (node) => node.type === "a" && node.props.href === "/post").length > 0);
 });
 
 test("Post a Gig: the form offers Save as Draft, Save & Find Helpers Nearby and Post Gig", async () => {
@@ -5739,6 +5801,24 @@ test("ProofPhotos: the helper can remove their own photo, and the upload control
 
   const full = await openProofPhotos({ rows: ["a", "b", "c", "d", "e"].map((id) => proofRow(id)) });
   assert.equal(nodes(full.tree(), (node) => node.type === "input").length, 0, "five photos is the limit");
+});
+
+test("ProofPhotos: the helper still sees every photo they added when a private link can't be made, and is told", async () => {
+  const rows = [proofRow("p1"), proofRow("p2")];
+  const client = {
+    from: () => { const q = { select: () => q, eq: () => q, order: () => Promise.resolve({ data: rows, error: null }) }; return q; },
+    storage: { from: () => ({ createSignedUrls: async () => ({ data: null, error: { message: "denied" } }) }) },
+    rpc: async () => ({ error: null }),
+  };
+  const app = await component("src/components/ProofPhotos.tsx", "ProofPhotos", { client });
+  const props = { gigId: "g1", userId: "me", canAdd: true };
+  app.render(props); await flush();
+  const tree = app.render(props);
+  assert.equal(nodes(tree, (node) => node.type === "img").length, 0);
+  assert.equal(nodes(tree, (node) => /Couldn't load this photo/.test(textOf(node)) && node.type === "div").length, 2, "a visible tile per photo, not blank space");
+  assert.match(textOf(nodes(tree, (node) => node.props.role === "alert")[0]), /Some photos couldn't be shown/);
+  assert.match(textOf(tree), /2 of 5 photos added/);
+  assert.ok(nodes(tree, (node) => node.type === "label" && /Add another photo/.test(textOf(node))).length === 1);
 });
 
 // ---- Services Selection screen (spec v2.0) ----
@@ -6613,4 +6693,90 @@ test("Create Account shows Account Created once the profile is saved, instead of
   tree = app.render();
   assert.equal(nodes(tree, (n) => n.type === "h1").map(textOf)[0], "Account Created");
   assert.deepEqual(destinations, [], "no bounce to Home before the services step");
+});
+
+// ---- Post a Gig started signed out ----
+async function guestPost({ signedIn = false, search = "", draft = null, fill = true } = {}) {
+  const store = new Map(), calls = [], pushed = [], replaced = [];
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  if (draft) gigDraftLib.saveGuestDraft(draft, storage);
+  const app = await component("src/app/post/page.tsx", "PostGigForm", {
+    client: { rpc: async (name, payload) => { calls.push({ name, payload }); return { data: { id: "created", status: "active" }, error: null }; } },
+    storage, globals: { crypto: { randomUUID: () => "new-request" } },
+    mocks: {
+      "@/lib/location": { loadJourneyLocation: () => ({ text: "Kävlinge", lat: null, lng: null }), rememberAreaForAuth: () => false },
+      "next/navigation": { useSearchParams: () => new URLSearchParams(search), useRouter: () => ({ push: (url) => pushed.push(url), replace: (url) => replaced.push(url) }) },
+    },
+  });
+  if (!signedIn) { app.auth.user = null; app.auth.profile = null; }
+  let tree = app.render();
+  if (fill) for (const [predicate, value] of [
+    [(node) => node.type === "input" && node.props.maxLength === 120, "Clean flat"],
+    [(node) => node.type === "textarea", "Two rooms"],
+    [(node) => node.props.type === "number", "50"],
+    [(node) => node.props.type === "datetime-local", "2099-01-01T10:00"],
+  ]) nodes(tree, predicate)[0].props.onChange({ target: { value } });
+  return { app, calls, pushed, replaced, store, tree: () => app.render() };
+}
+
+test("Post a Gig, signed out: the form opens without sign-in, and Post Gig keeps the details and asks for sign-in instead of posting", async () => {
+  const { tree, calls, pushed, store } = await guestPost();
+  assert.ok(nodes(tree(), (node) => node.type === "input" && node.props.maxLength === 120).length === 1, "the form is there");
+  await button(tree(), "Post Gig").props.onClick(); await flush();
+  assert.deepEqual(calls, [], "nothing is posted");
+  assert.deepEqual(pushed, [`/auth/sign-in?next=${encodeURIComponent("/post")}`]);
+  const kept = JSON.parse(store.get("esg:guest-gig-draft"));
+  assert.equal(kept.title, "Clean flat"); assert.equal(kept.amount, "50"); assert.equal(kept.location_text, "Kävlinge");
+  assert.equal(kept.helper_pick, null);
+});
+
+test("Post a Gig, signed out: an incomplete form is corrected first, before any sign-in is asked for", async () => {
+  const { tree, pushed, store } = await guestPost({ fill: false });
+  await button(tree(), "Post Gig").props.onClick(); await flush();
+  assert.deepEqual(pushed, []);
+  assert.equal(store.size, 0);
+  assert.equal(nodes(tree(), (node) => node.props.role === "alert").length, 1);
+});
+
+test("Post a Gig, signed out: Save & Find Helpers Nearby opens the helper deck for the details typed in; Save as Draft asks for sign-in", async () => {
+  const deck = await guestPost();
+  await button(deck.tree(), "Save & Find Helpers Nearby").props.onClick(); await flush();
+  assert.deepEqual(deck.pushed, ["/post/find-helpers?draft=1"]);
+  assert.deepEqual(deck.calls, []);
+  const draft = await guestPost();
+  await button(draft.tree(), "Save as Draft").props.onClick(); await flush();
+  assert.deepEqual(draft.pushed, [`/auth/sign-in?next=${encodeURIComponent("/post")}`]);
+});
+
+test("Post a Gig: after signing in, the details typed earlier are back in the form, and posting clears the stored copy", async () => {
+  const saved = { request_id: "r1", service_type: "Cleaning", title: "Clean flat", description: "Two rooms", amount: "50", price_type: "negotiable",
+    scheduled_at: "2099-01-01T10:00", location_text: "Kävlinge", lat: null, lng: null, private_address: "", tag_ids: [], had_photo: true, helper_pick: null };
+  const { tree, calls, store } = await guestPost({ signedIn: true, draft: saved, fill: false });
+  assert.equal(nodes(tree(), (node) => node.type === "input" && node.props.maxLength === 120)[0].props.value, "Clean flat");
+  assert.equal(nodes(tree(), (node) => node.props.type === "number")[0].props.value, "50");
+  assert.match(textOf(tree()), /Your gig is back as you left it\. Add your photo again/);
+  await button(tree(), "Post Gig").props.onClick(); await flush();
+  assert.equal(calls[0].name, "create_gig");
+  assert.equal(calls[0].payload.p_title, "Clean flat");
+  assert.equal(calls[0].payload.p_price_type, "negotiable");
+  assert.equal(store.has("esg:guest-gig-draft"), false);
+});
+
+test("Post a Gig gate: signed out can open /post, but a private request or repost needs the account first; unfinished profiles go to setup", async () => {
+  for (const [search, signedIn, completed, expected] of [
+    ["", false, null, []],
+    ["helper=HelperOne", false, null, [`/auth/sign-in?next=${encodeURIComponent("/post?helper=HelperOne")}`]],
+    ["repost=11111111-1111-1111-1111-111111111111", false, null, [`/auth/sign-in?next=${encodeURIComponent("/post?repost=11111111-1111-1111-1111-111111111111")}`]],
+    ["", true, null, [`/onboarding?next=${encodeURIComponent("/post")}`]],
+    ["", true, "2026-01-01", []],
+  ]) {
+    const replaced = [];
+    const app = await component("src/app/post/page.tsx", "PostGate", {
+      client: {}, mocks: { "@/lib/location": { rememberAreaForAuth: () => false, loadJourneyLocation: () => ({ text: "", lat: null, lng: null }) },
+        "next/navigation": { useSearchParams: () => new URLSearchParams(search), useRouter: () => ({ replace: (url) => replaced.push(url), push() {} }) } },
+    });
+    if (!signedIn) { app.auth.user = null; app.auth.profile = null; } else app.auth.profile = { ...profile, onboarding_completed_at: completed };
+    app.render();
+    assert.deepEqual(replaced, expected, `${search || "plain"} signedIn=${signedIn} completed=${completed}`);
+  }
 });
