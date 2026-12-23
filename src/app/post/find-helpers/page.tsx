@@ -1,7 +1,7 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import AuthGuard from "@/components/AuthGuard";
 import ProviderCard, { type ProviderStats } from "@/components/ProviderCard";
@@ -9,10 +9,11 @@ import FullProviderView from "@/components/FullProviderView";
 import RadiusSlider from "@/components/RadiusSlider";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
-import { rpcActionError } from "@/lib/journey";
+import { friendlyError, rememberAuthDestination, rpcActionError, setupDestination } from "@/lib/journey";
+import { clearGuestDraft, draftToRequest, readGuestDraft, saveGuestDraft, type GuestGigDraft } from "@/lib/gig-draft";
 import { formatMoney } from "@/lib/money";
 import { priceLabel } from "@/lib/helper-request";
-import { haversineKm } from "@/lib/location";
+import { haversineKm, rememberAreaForAuth } from "@/lib/location";
 import { withProfileTags } from "@/lib/tags";
 import { helpersInCategory } from "@/lib/helper-offers";
 import { categoryIdFor } from "@/lib/services";
@@ -20,6 +21,14 @@ import { loadSkippedProviderIds, markProviderSkipped } from "@/lib/swipe";
 import type { Gig, PublicProfileWithTags } from "@/lib/database.types";
 
 const DEFAULT_RADIUS_KM = 10;
+const DRAFT_DECK = "/post/find-helpers?draft=1";
+
+// The gig as the deck needs it (title, category, budget, pricing, place), taken from the details a
+// visitor filled in before signing in. It has no id: nothing is saved until they pick a helper.
+function draftAsGig(draft: GuestGigDraft): Gig {
+  return { id: "draft", title: draft.title.trim(), service_type: draft.service_type, amount: Number(draft.amount),
+    price_type: draft.price_type, lat: draft.lat, lng: draft.lng } as unknown as Gig;
+}
 
 // Find Help Profile Swiping v1.0: the poster's swipe deck for a gig just saved via "Save & Find
 // Helpers Nearby" (/post?gig=<id> sets the status to saved_non_public; this page is reached
@@ -29,22 +38,30 @@ const DEFAULT_RADIUS_KM = 10;
 function FindHelpersInner() {
   const supabase = createClient();
   const params = useSearchParams();
-  const { user } = useAuth();
-  const gigId = params.get("gig");
+  const router = useRouter();
+  const { user, profile } = useAuth();
+  // ?draft=1: a gig filled in before signing in. Helpers can be browsed, but sending the gig to one
+  // (or opening their profile) needs an account, so that is where sign-in is asked for.
+  const draftMode = params.get("draft") === "1";
+  const gigId = draftMode ? null : params.get("gig");
+  const [draft] = useState<GuestGigDraft | null>(() => draftMode ? readGuestDraft() : null);
+  const skipKey = gigId ?? "draft";
 
-  const [gig, setGig] = useState<Gig | null>(null);
-  const [gigError, setGigError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(!!gigId);
+  const [gig, setGig] = useState<Gig | null>(() => draft ? draftAsGig(draft) : null);
+  const [gigError, setGigError] = useState<string | null>(draftMode && !draft ? "Your gig details weren't kept on this device. Start again from Post a Gig." : null);
+  const [loading, setLoading] = useState(!!gigId || (draftMode && !!draft));
   const [error, setError] = useState<string | null>(null);
   const [radiusKm, setRadiusKm] = useState(DEFAULT_RADIUS_KM);
   const [providers, setProviders] = useState<(PublicProfileWithTags & { distanceKm?: number })[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [stats, setStats] = useState<Map<string, ProviderStats>>(new Map());
-  const [skippedIds, setSkippedIds] = useState<string[]>(() => gigId ? loadSkippedProviderIds(gigId) : []);
+  const [skippedIds, setSkippedIds] = useState<string[]>(() => draftMode || gigId ? loadSkippedProviderIds(skipKey) : []);
   const [viewing, setViewing] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const sentTo = params.get("sent");
+  const [toast, setToast] = useState<string | null>(() => sentTo && /^[A-Za-z0-9_]{1,40}$/.test(sentTo) ? `Gig sent to @${sentTo}.` : null);
   const [toastIsError, setToastIsError] = useState(false);
+  const materializing = useRef(false);
 
   useEffect(() => {
     // No gig id at all is a render-time fact (the URL), not something fetched -- handled
@@ -67,7 +84,7 @@ function FindHelpersInner() {
   }, [supabase, gigId]);
 
   useEffect(() => {
-    if (!gig || !user) return;
+    if (!gig || (!user && !draftMode)) return;
     let active = true;
     // Fetching from Supabase (an external system) on gig/radius change, not deriving state
     // from props already available this render -- the lint rule can't tell those apart.
@@ -75,8 +92,9 @@ function FindHelpersInner() {
     setLoading(true);
     setError(null);
     Promise.all([
-      helpersInCategory(supabase, gig.service_type, user.id),
-      supabase.from("direct_requests").select("provider_id").eq("gig_id", gig.id).in("state", ["pending", "interested"]),
+      helpersInCategory(supabase, gig.service_type, user?.id),
+      draftMode ? Promise.resolve({ data: [], error: null })
+        : supabase.from("direct_requests").select("provider_id").eq("gig_id", gig.id).in("state", ["pending", "interested"]),
     ]).then(async ([profiles, requestsRes]) => {
       if (requestsRes.error) throw requestsRes.error;
       // Avoid re-contacting a provider who already has an active request on this gig (spec
@@ -105,7 +123,7 @@ function FindHelpersInner() {
       setLoading(false);
     });
     return () => { active = false; };
-  }, [supabase, gig, user, radiusKm]);
+  }, [supabase, gig, user, radiusKm, draftMode]);
 
   useEffect(() => {
     if (providers.length === 0) return;
@@ -126,9 +144,43 @@ function FindHelpersInner() {
   const remaining = useMemo(() => providers.filter((profile) => !skippedIds.includes(profile.id)), [providers, skippedIds]);
   const current = remaining[0] ?? null;
 
+  // Back from signing in with the gig still only on this device: save it as a gig that is not public
+  // yet (the same call as Save & Find Helpers Nearby), send it to the helper picked before the
+  // sign-in, and carry on in the normal deck. The request id was made when the draft was saved.
+  useEffect(() => {
+    if (!draftMode || !draft || !user || !profile || materializing.current) return;
+    if (!profile.onboarding_completed_at) { router.replace(setupDestination(DRAFT_DECK)); return; }
+    materializing.current = true;
+    void (async () => {
+      const { data, error: createError } = await supabase.rpc("create_gig", draftToRequest(draft));
+      if (createError || !data) {
+        materializing.current = false;
+        setGig(null);
+        setGigError(friendlyError(createError, "We couldn't save your gig. Go back to Post a Gig and try again."));
+        return;
+      }
+      clearGuestDraft();
+      let sent = "";
+      if (draft.helper_pick) {
+        const { error: sendError } = await supabase.rpc("send_direct_request", { p_gig_id: data.id, p_provider_id: draft.helper_pick.id });
+        if (!sendError) sent = `&sent=${draft.helper_pick.username}`;
+      }
+      router.replace(`/post/find-helpers?gig=${encodeURIComponent(data.id)}${sent}`);
+    })();
+  }, [draftMode, draft, user, profile, supabase, router]);
+
+  function requireSignIn(provider: PublicProfileWithTags) {
+    if (!draft) return;
+    const kept = saveGuestDraft({ ...draft, helper_pick: { id: provider.id, username: provider.username } });
+    if (!kept) { setToastIsError(true); setToast("Browser storage is unavailable. Enable site storage so your gig is kept while you sign in."); return; }
+    rememberAreaForAuth();
+    rememberAuthDestination(DRAFT_DECK);
+    router.push(`/auth/sign-in?next=${encodeURIComponent(DRAFT_DECK)}`);
+  }
+
   function skip(providerId: string) {
-    if (!gigId) return;
-    markProviderSkipped(gigId, providerId);
+    if (!gigId && !draftMode) return;
+    markProviderSkipped(skipKey, providerId);
     setSkippedIds((ids) => [...ids, providerId]);
     if (viewing === providerId) setViewing(null);
   }
@@ -158,14 +210,16 @@ function FindHelpersInner() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  if (!gigId || gigError) {
+  if ((!gigId && !draftMode) || gigError) {
     return <div className="mx-auto max-w-lg space-y-4">
       <h1 className="text-2xl font-extrabold">Find Helpers Nearby</h1>
       <p role="alert" className="rounded-xl bg-red-50 px-3 py-2.5 text-sm text-red-700">{gigError ?? "No gig was specified."}</p>
-      <Link href="/my-gigs" className="touch-link block text-sm font-medium text-brand-700">← Back to My Gigs</Link>
+      {draftMode ? <Link href="/post" className="touch-link block text-sm font-medium text-brand-700">← Back to Post a Gig</Link>
+        : <Link href="/my-gigs" className="touch-link block text-sm font-medium text-brand-700">← Back to My Gigs</Link>}
     </div>;
   }
   if (!gig) return <p className="text-neutral-500">Loading…</p>;
+  if (draftMode && user) return <p className="text-neutral-500">Saving your gig…</p>;
 
   const viewingProfile = viewing ? remaining.find((p) => p.id === viewing) ?? null : null;
 
@@ -197,8 +251,8 @@ function FindHelpersInner() {
             category={gig.service_type}
             distanceKm={current.distanceKm}
             stats={stats.get(current.id) ?? null}
-            onView={() => setViewing(current.id)}
-            onSendGig={() => void sendGig(current.id)}
+            onView={() => draftMode ? requireSignIn(current) : setViewing(current.id)}
+            onSendGig={() => draftMode ? requireSignIn(current) : void sendGig(current.id)}
             onSkip={() => skip(current.id)}
           />
         </>
@@ -223,17 +277,24 @@ function FindHelpersInner() {
         </div>
       )}
 
-      <Link href="/my-gigs" className="touch-link block text-center text-sm font-medium text-brand-700">Done for now — go to My Gigs</Link>
+      {draftMode
+        ? <Link href="/post" className="touch-link block text-center text-sm font-medium text-brand-700">← Back to the gig form</Link>
+        : <Link href="/my-gigs" className="touch-link block text-center text-sm font-medium text-brand-700">Done for now — go to My Gigs</Link>}
     </div>
   );
 }
 
+function FindHelpersEntry() {
+  const params = useSearchParams();
+  const { loading } = useAuth();
+  if (params.get("draft") === "1") return loading ? <p>Loading…</p> : <FindHelpersInner />;
+  return <AuthGuard><FindHelpersInner /></AuthGuard>;
+}
+
 export default function FindHelpersForGig() {
   return (
-    <AuthGuard>
-      <Suspense fallback={<p>Loading…</p>}>
-        <FindHelpersInner />
-      </Suspense>
-    </AuthGuard>
+    <Suspense fallback={<p>Loading…</p>}>
+      <FindHelpersEntry />
+    </Suspense>
   );
 }

@@ -4,7 +4,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { findHelperHref, friendlyError, helperUsernameFromDestination, rememberAuthDestination, safeNext, setupDestination } from "@/lib/journey";
+import { findHelperHref, friendlyError, helperUsernameFromDestination, isPostResumeDestination, rememberAuthDestination, safeNext, setupDestination } from "@/lib/journey";
 import { useAuth } from "@/lib/auth-context";
 import { rememberAreaForAuth } from "@/lib/location";
 
@@ -19,6 +19,8 @@ function SignInInner() {
   // keep a way back to the list. The destination was validated by safeNext above.
   const helperName = helperUsernameFromDestination(next);
   const helperCategory = helperName ? new URL(next, "https://esg.invalid").searchParams.get("category") : null;
+  // Arrived from a gig filled in while signed out (see lib/gig-draft.ts).
+  const postingGig = isPostResumeDestination(next);
   const { user, loading } = useAuth();
   const pending = useRef(false);
 
@@ -81,6 +83,12 @@ function SignInInner() {
   return (
     <form onSubmit={handleSubmit} className="mx-auto max-w-md space-y-4">
       <h1 className="text-2xl font-extrabold">Sign In</h1>
+
+      {postingGig && (
+        <p role="status" className="rounded-xl bg-brand-50 px-3 py-2 text-sm text-brand-900">
+          Sign in or create a free account to post your gig. What you filled in is saved on this device.
+        </p>
+      )}
 
       {helperName && (
         <p role="status" className="rounded-xl bg-brand-50 px-3 py-2 text-sm text-brand-900">
