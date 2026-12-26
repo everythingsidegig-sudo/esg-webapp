@@ -1,0 +1,49 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import AuthGuard from "@/components/AuthGuard";
+import { createClient } from "@/lib/supabase/client";
+
+const LINKS = [
+  { href: "/admin", label: "Home" },
+  { href: "/admin/users", label: "Users" },
+  { href: "/admin/gigs", label: "Gigs" },
+  { href: "/admin/disputes", label: "Disputes" },
+  { href: "/admin/catalog-exceptions", label: "Catalog" },
+  { href: "/admin/audit", label: "Audit log" },
+];
+
+// The Admin Portal frame. Only administrators see anything inside it. This check is a courtesy: every admin
+// database function refuses non-administrators on its own, so hiding the pages is not the protection.
+function AdminFrame({ children }: { children: React.ReactNode }) {
+  const supabase = createClient();
+  const pathname = usePathname();
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    supabase.rpc("is_esg_admin").then(({ data, error }) => { if (alive) setAllowed(!error && data === true); });
+    return () => { alive = false; };
+  }, [supabase]);
+
+  if (allowed === null) return <p className="text-neutral-500">Loading…</p>;
+  if (!allowed) return <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-700">This area is for ESG administrators only.</p>;
+  return (
+    <div className="mx-auto max-w-5xl space-y-4">
+      <nav aria-label="Admin" className="flex flex-wrap gap-1 rounded-2xl bg-neutral-100 p-1">
+        {LINKS.map((link) => {
+          const active = link.href === "/admin" ? pathname === "/admin" : pathname.startsWith(link.href);
+          return <Link key={link.href} href={link.href} aria-current={active ? "page" : undefined}
+            className={`min-h-11 rounded-xl px-3 py-2.5 text-sm font-semibold ${active ? "bg-white text-brand-700 shadow-sm" : "text-neutral-600 hover:text-neutral-900"}`}>{link.label}</Link>;
+        })}
+      </nav>
+      {children}
+    </div>
+  );
+}
+
+export default function AdminLayout({ children }: { children: React.ReactNode }) {
+  return <AuthGuard><AdminFrame>{children}</AdminFrame></AuthGuard>;
+}
