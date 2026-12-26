@@ -29,6 +29,7 @@ import * as analyticsLib from "../src/lib/admin-analytics.ts";
 import * as safetyLib from "../src/lib/safety.ts";
 import * as noticesLib from "../src/lib/notices.ts";
 import * as assistedLib from "../src/lib/assisted.ts";
+import * as adminAccessLib from "../src/lib/admin-access.ts";
 import * as adminActionsLib from "../src/lib/admin-actions.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
@@ -145,6 +146,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/safety": safetyLib,
     "@/lib/notices": noticesLib,
     "@/lib/assisted": assistedLib,
+    "@/lib/admin-access": adminAccessLib,
     "@/lib/admin-actions": adminActionsLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
@@ -7747,4 +7749,98 @@ test("Registration password step: the same password again (set earlier in this s
   assert.match(alert(expired), /sign-up session has expired/);
   const other = await passwordStep({ error: { code: "500" } });
   assert.equal(alert(other), "Couldn't set your password. Please try again.");
+});
+
+// ===========================================================================
+// ESG-OPS-001 3.2: adding a new administrator
+// ===========================================================================
+const accessData = (fields = {}) => ({ needed: 2, admins: [{ id: "a-1", username: "Owner", since: "2026-11-01T10:00:00Z" }, { id: "a-2", username: "Partner", since: "2026-11-01T10:00:00Z" }],
+  requests: [{ id: "r-1", status: "pending", reason: "I run support", created_at: "2026-12-20T10:00:00Z", decided_at: null, applicant: { id: "u-9", username: "Newperson" }, my_decision: null, decisions: [{ admin: "Partner", decision: "approve", note: null, created_at: "2026-12-21T10:00:00Z" }] }], ...fields });
+
+test("Admin access review: an administrator approves or declines for themselves; a decline needs a reason; one approval is shown as one of two", async () => {
+  const calls = [];
+  const mocks = { "@/components/AdminReasonAction": { default: "reason-action" } };
+  const app = await component("src/app/admin/admins/page.tsx", "AdminAdmins", { client: adminRpc({ admin_access_requests_list: { data: accessData(), error: null }, admin_decide_access_request: { data: "pending", error: null } }, calls), mocks, globals: { window: { confirm: () => true } } });
+  app.render(); await flush();
+  const text = textOf(app.render());
+  assert.match(text, /@Newperson · Waiting for approvals · 1 of 2 approvals/);
+  assert.match(text, /@Partner approved/);
+  assert.match(text, /There is no override/);
+  await button(app.render(), "Approve").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "admin_decide_access_request")[1], { p_request_id: "r-1", p_approve: true, p_note: null });
+  assert.match(textOf(app.render()), /Waiting for the other administrator/);
+  const decline = nodes(app.render(), (node) => node.type === "reason-action")[0];
+  await decline.props.run("Not needed");
+  assert.deepEqual(calls.filter(([name]) => name === "admin_decide_access_request")[1][1], { p_request_id: "r-1", p_approve: false, p_note: "Not needed" });
+
+  const done = await component("src/app/admin/admins/page.tsx", "AdminAdmins", { client: adminRpc({ admin_access_requests_list: { data: accessData({ requests: [{ ...accessData().requests[0], my_decision: "approve" }] }), error: null } }), mocks });
+  done.render(); await flush();
+  assert.equal(button(done.render(), "Approve"), undefined, "no second vote");
+  assert.match(textOf(done.render()), /You approved\. Waiting for the other administrator/);
+  const alone = await component("src/app/admin/admins/page.tsx", "AdminAdmins", { client: adminRpc({ admin_access_requests_list: { data: accessData({ admins: [accessData().admins[0]], requests: [] }), error: null } }), mocks });
+  alone.render(); await flush();
+  assert.match(textOf(alone.render()), /Only one administrator exists/);
+});
+
+test("Admin access, applicant side: a request needs a reason; after approval the code is checked with the authenticator first, and only then is access asked for", async () => {
+  const calls = [], authCalls = [];
+  let status = { status: "none", is_admin: false };
+  const client = {
+    ...adminRpc({ my_admin_access: { get data() { return status; }, error: null }, request_admin_access: { data: "r-1", error: null }, activate_admin_access: { data: null, error: null } }, calls),
+    auth: { mfa: {
+      listFactors: async () => ({ data: { totp: [], all: [] } }),
+      enroll: async () => ({ data: { id: "f-1", totp: { qr_code: "data:image/svg+xml;base64,AAA", secret: "SECRETKEY" } }, error: null }),
+      challengeAndVerify: async (args) => { authCalls.push(args); return { error: null }; },
+    } },
+  };
+  const app = await component("src/app/admin-access/page.tsx", "AdminAccess", { client });
+  app.render(); await flush();
+  await button(app.render(), "Ask for admin access").props.onClick();
+  assert.match(textOf(app.render()), /Say why you need admin access/);
+  assert.equal(calls.some(([name]) => name === "request_admin_access"), false);
+  nodes(app.render(), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "  I run support  " } });
+  await button(app.render(), "Ask for admin access").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "request_admin_access")[1], { p_reason: "I run support" });
+
+  status = { status: "pending", approvals: 1, needed: 2, is_admin: false };
+  app.render(); await flush(); app.render(); await flush();
+  assert.match(textOf(app.render()), /1 of 2 administrators have approved/);
+  assert.match(textOf(app.render()), /no admin access yet/);
+
+  status = { status: "approved", is_admin: false };
+  const approved = await component("src/app/admin-access/page.tsx", "AdminAccess", { client });
+  approved.render(); await flush(); approved.render(); await flush();
+  assert.equal(nodes(approved.render(), (node) => node.type === "img").length, 1, "the authenticator QR code is shown");
+  nodes(approved.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: "12ab" } });
+  await button(approved.render(), "Finish").props.onClick();
+  assert.match(textOf(approved.render()), /6-digit code/);
+  assert.equal(authCalls.length, 0);
+  nodes(approved.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: "123456" } });
+  await button(approved.render(), "Finish").props.onClick(); await flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(authCalls)), [{ factorId: "f-1", code: "123456" }]);
+  assert.equal(calls.some(([name]) => name === "activate_admin_access"), true, "access is asked for only after the code was accepted");
+});
+
+test("ESG-OPS-001: migration 0057 needs every administrator's own approval and a multi-factor sign-in, and cannot be approved by the applicant or by link", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000057_admin_access_approval.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  const decide = code.slice(code.indexOf("create function public.admin_decide_access_request(")).split(/\n\$\$;/)[0];
+  assert.match(decide, /require_admin\(\)/);
+  assert.match(decide, /You cannot decide your own request/);
+  assert.match(decide, /You already decided this request/);
+  assert.match(decide, /for update;/);
+  assert.match(decide, /v_approvals >= esg_private\.admin_approvals_needed\(\)/);
+  assert.match(code, /greatest\(2, /, "never fewer than two approvals");
+  assert.match(code, /unique \(request_id, admin_id\)/, "one vote each");
+  assert.match(code, /before update or delete on public\.admin_access_decisions/);
+  const activate = code.slice(code.indexOf("create function public.activate_admin_access(")).split(/\n\$\$;/)[0];
+  assert.match(activate, /status = 'approved'/);
+  assert.match(activate, /auth\.mfa_factors/);
+  assert.match(activate, /auth\.jwt\(\) ->> 'aal'/);
+  assert.match(activate, /'aal2'/);
+  assert.ok(activate.indexOf("aal2") < activate.indexOf("insert into public.esg_admins"), "the multi-factor check comes before access is granted");
+  assert.equal((code.match(/insert into public\.esg_admins/g) ?? []).length, 1, "the only way in is the activation function");
+  assert.doesNotMatch(code, /delete from public\.esg_admins/, "this feature never removes an administrator");
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
