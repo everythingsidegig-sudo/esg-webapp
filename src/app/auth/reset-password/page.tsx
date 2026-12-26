@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { passwordError } from "@/lib/journey";
+import { clearResetPending } from "@/lib/reset-pending";
 
 // Explicit allow-list: only these known password-update failures get a specific
 // message. Anything else -- including raw provider text -- gets the generic one.
@@ -53,6 +54,7 @@ export default function ResetPassword() {
       if (error) throw error;
       // BR-AUTH3-008: reset does not sign the user in -- they authenticate fresh.
       await supabase.auth.signOut();
+      clearResetPending();
       setDone(true);
     } catch (error) {
       setError(passwordUpdateError(error));

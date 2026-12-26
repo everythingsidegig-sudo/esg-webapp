@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { signedInWithEmail } from "@/lib/auth-code";
+import { markResetPending } from "@/lib/reset-pending";
 
 // ESG-AUTH-003 v1.0: email -> code (10-min expiry, set in Supabase Auth settings)
 // -> new password on /auth/reset-password. No reset link, no OTP screen skipped,
@@ -78,6 +79,7 @@ export default function ForgotPassword() {
       // A code works once: if an earlier send of it already signed this person in, carry on rather than call it expired.
       if (error && !(await signedInWithEmail(supabase, email))) throw error;
       moving = true;
+      markResetPending();
       router.replace("/auth/reset-password");
     } catch (error) {
       setError(recoveryError(error) ?? "Invalid verification code.");
