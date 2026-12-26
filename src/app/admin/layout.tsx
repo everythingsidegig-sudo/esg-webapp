@@ -16,6 +16,7 @@ const LINKS = [
   { href: "/admin/notifications", label: "Notices" },
   { href: "/admin/disputes", label: "Disputes" },
   { href: "/admin/catalog-exceptions", label: "Catalog" },
+  { href: "/admin/admins", label: "Admins" },
   { href: "/admin/settings", label: "Settings" },
   { href: "/admin/audit", label: "Audit log" },
 ];
@@ -34,7 +35,7 @@ function AdminFrame({ children }: { children: React.ReactNode }) {
   }, [supabase]);
 
   if (allowed === null) return <p className="text-neutral-500">Loading…</p>;
-  if (!allowed) return <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-700">This area is for ESG administrators only.</p>;
+  if (!allowed) return <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-700">This area is for ESG administrators only. <Link href="/admin-access" className="font-medium underline">Ask for admin access</Link></p>;
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <nav aria-label="Admin" className="flex flex-wrap gap-1 rounded-2xl bg-neutral-100 p-1">
