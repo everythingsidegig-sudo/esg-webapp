@@ -7713,3 +7713,38 @@ test("ESG-OPS-001: migration 0055 only flips availability, never deletes, checks
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
+
+test("Registration password step: the same password again (set earlier in this sign-up) carries on; a refused password and an expired session say what happened", async () => {
+  async function passwordStep(updateUserResult) {
+    const store = new Map();
+    const client = {
+      from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }),
+      auth: { updateUser: async () => updateUserResult },
+      storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: () => ({ data: { publicUrl: "https://x.test/p.jpg" } }) }) },
+      rpc: async () => ({ error: null }),
+    };
+    const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+    const app = await component("src/app/auth/register/page.tsx", "RegisterInner", { client, storage, globals: { crypto: { randomUUID: () => "uuid" } }, mocks: { "next/navigation": { useRouter: () => ({ replace() {} }) } } });
+    app.auth.profile = { ...profile, onboarding_completed_at: null };
+    app.render(); await flush();
+    nodes(app.render(), (n) => n.type === "input")[0].props.onChange({ target: { value: "Newmember1" } });
+    await button(app.render(), "Continue").props.onClick(); await flush();
+    const inputs = () => nodes(app.render(), (n) => n.type === "input");
+    inputs()[0].props.onChange({ target: { value: "Replacement1!" } });
+    inputs()[1].props.onChange({ target: { value: "Replacement1!" } });
+    await button(app.render(), "Continue").props.onClick(); await flush();
+    return app;
+  }
+  const heading = (app) => nodes(app.render(), (n) => n.type === "h1").map(textOf)[0];
+  const alert = (app) => nodes(app.render(), (n) => n.props.role === "alert").map(textOf)[0];
+
+  const same = await passwordStep({ error: { code: "same_password", message: "New password should be different from the old password." } });
+  assert.equal(heading(same), "Profile Photo", "an account that already has this password just moves on");
+  const weak = await passwordStep({ error: { code: "weak_password" } });
+  assert.equal(heading(weak), "Password");
+  assert.match(alert(weak), /stronger password/);
+  const expired = await passwordStep({ error: { code: "session_expired" } });
+  assert.match(alert(expired), /sign-up session has expired/);
+  const other = await passwordStep({ error: { code: "500" } });
+  assert.equal(alert(other), "Couldn't set your password. Please try again.");
+});
