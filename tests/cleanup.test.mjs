@@ -87,7 +87,7 @@ async function component(path, name, overrides = {}) {
     "next/navigation": { useSearchParams: () => params, usePathname: () => "/profile", useRouter: () => ({ replace() {}, push() {} }) },
     "@/lib/auth-context": { useAuth: () => auth },
     "@/lib/supabase/client": { createClient: () => overrides.client },
-    "@/lib/services": { categoryIdFor: () => null, SERVICE_TYPES: ["Cleaning", "Other"], SPECIALIZATION_PROMPTS: { Cleaning: "What kind of cleaning?", Handyman: "What kind of handyman work?", Other: "What kind of help?" } },
+    "@/lib/services": { categoryIdFor: () => null, loadDisabledCategoryIds: async () => new Set(), SERVICE_TYPES: ["Cleaning", "Other"], SPECIALIZATION_PROMPTS: { Cleaning: "What kind of cleaning?", Handyman: "What kind of handyman work?", Other: "What kind of help?" } },
     // The whole real module: pages import new helpers from it as they are added.
     "@/lib/journey": journeyLib,
     "@/lib/location": { loadJourneyLocation: () => ({ text: "", lat: null, lng: null }), haversineKm, clearGeneralAreaState: () => {}, rememberAreaForAuth: () => false, hasPromptedForLocation: () => true, markLocationPrompted: () => {} },
@@ -7877,4 +7877,18 @@ test("ESG-OPS-001 section 4: migration 0058 numbers from a sequence, never reuse
   assert.ok(search.indexOf("require_admin()") < search.indexOf("resolve_reference"), "the alias is resolved only after the administrator check");
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
+
+test("Post a Gig no longer offers a category an administrator turned off, and moves a turned-off default to the first open one", async () => {
+    const client = { from: () => ({ select: () => ({ order: async () => ({ data: [], error: null }) }) }), rpc: async () => ({ data: null, error: null }) };
+  const ids = { Cleaning: "c01", Other: "c99" };
+  const app = await component("src/app/post/page.tsx", "PostGigForm", { client, mocks: { "@/lib/location": { loadJourneyLocation: () => ({ text: "Test city", lat: null, lng: null }) }, "@/lib/services": { categoryIdFor: (name) => ids[name] ?? null, loadDisabledCategoryIds: async () => new Set(["c01"]), SERVICE_TYPES: ["Cleaning", "Other"], SPECIALIZATION_PROMPTS: {} } } });
+  app.render(); await flush(); app.render(); await flush();
+  const names = nodes(app.render(), (node) => node.type === "selection-chip" && !["Fixed", "Negotiable"].includes(node.props.children)).map((node) => node.props.children);
+  assert.equal(names.includes("Cleaning"), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(names)), ["Other"]);
+  const selected = nodes(app.render(), (node) => node.type === "selection-chip" && node.props.selected && node.props.role === "radio" && names.includes(node.props.children));
+  assert.equal(selected[0].props.children, names[0]);
+  const lib = await import("../src/lib/services.ts");
+  await assert.rejects(lib.loadDisabledCategoryIds({ from: () => ({ select: () => ({ eq: async () => ({ data: null, error: new Error("down") }) }) }) }), /down/);
 });

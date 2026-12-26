@@ -14,7 +14,7 @@ import { resolveAreaQuery } from "@/lib/area-lookup";
 import { postcodeCandidates } from "@/lib/zip-location";
 import type { AreaMatch } from "@/lib/area-search";
 import { offeredCategories } from "@/lib/helper-offers";
-import { SERVICE_TYPES, categoryIdFor } from "@/lib/services";
+import { SERVICE_TYPES, categoryIdFor, loadDisabledCategoryIds } from "@/lib/services";
 import { categoryIcon } from "@/lib/service-selection";
 import { CURRENCY } from "@/lib/money";
 import { PRICE_CHOICES, requestUsername, requestableCategories } from "@/lib/helper-request";
@@ -80,6 +80,7 @@ function PostGigForm() {
   const [initialLocation] = useState(loadJourneyLocation);
   const [serviceType, setServiceType] = useState<string>(retained?.p_service_type ?? (saved && SERVICE_TYPES.includes(saved.service_type) ? saved.service_type : SERVICE_TYPES[0]));
   const [tagCatalog, setTagCatalog] = useState<Record<string, Tag[]>>({});
+  const [disabledCategories, setDisabledCategories] = useState<Set<string>>(new Set());
   const [tagIds, setTagIds] = useState<string[]>(retained?.p_tag_ids ?? saved?.tag_ids ?? []);
   const [title, setTitle] = useState(retained?.p_title ?? saved?.title ?? "");
   const [description, setDescription] = useState(retained?.p_description ?? saved?.description ?? "");
@@ -257,6 +258,13 @@ function PostGigForm() {
   useEffect(() => {
     let active = true;
     loadTagCatalog(supabase).then((catalog) => { if (active) setTagCatalog(catalog); }).catch(() => {});
+    loadDisabledCategoryIds(supabase).then((ids) => {
+      if (!active) return;
+      setDisabledCategories(ids);
+      // A saved or default category that has since been turned off moves to the first one still open.
+      const open = SERVICE_TYPES.filter((name) => !ids.has(categoryIdFor(name) ?? ""));
+      setServiceType((current) => (ids.has(categoryIdFor(current) ?? "") && open.length > 0 ? open[0] : current));
+    }).catch(() => {});
     return () => { active = false; };
   }, [supabase]);
 
@@ -341,7 +349,7 @@ function PostGigForm() {
     } finally { pending.current = false; setSubmitting(false); }
   }
   const requestedHelper = lookup.state === "ready" ? lookup.helper : null;
-  const categoryChoices = requestedHelper ? requestedHelper.categories : SERVICE_TYPES;
+  const categoryChoices = (requestedHelper ? requestedHelper.categories : SERVICE_TYPES).filter((name) => !disabledCategories.has(categoryIdFor(name) ?? ""));
   if (lookup.state === "error") {
     return <div className="mx-auto max-w-lg space-y-4">
       <h1 className="text-2xl font-extrabold">Post a Gig</h1>
