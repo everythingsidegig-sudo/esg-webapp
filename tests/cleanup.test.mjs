@@ -24,6 +24,7 @@ import * as gigDraftLib from "../src/lib/gig-draft.ts";
 import * as paymentMethodsLib from "../src/lib/payment-methods.ts";
 import * as adminLib from "../src/lib/admin.ts";
 import * as authCodeLib from "../src/lib/auth-code.ts";
+import * as resetPendingLib from "../src/lib/reset-pending.ts";
 import * as analyticsLib from "../src/lib/admin-analytics.ts";
 import * as safetyLib from "../src/lib/safety.ts";
 import { safeNext } from "../src/lib/journey.ts";
@@ -133,6 +134,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/payment-methods": paymentMethodsLib,
     "@/lib/admin": adminLib,
     "@/lib/auth-code": authCodeLib,
+    "@/lib/reset-pending": resetPendingLib,
     "@/lib/admin-analytics": analyticsLib,
     "@/lib/safety": safetyLib,
     "@/components/AdminPager": { default: "admin-pager" },
@@ -7293,4 +7295,52 @@ test("ESG-OPS-001: migration 0051 limits safety reports to the right people, kee
   assert.match(code, /for update;[\s\S]*updated_at is distinct from p_expected_updated_at/, "stale copies are refused");
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
+
+// ===========================================================================
+// Forgot password: the reset has to be finished (team decision, option B)
+// ===========================================================================
+const memoryStore = () => { const data = new Map(); return { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: (key) => data.delete(key) }; };
+
+test("Reset: a verified code marks the reset unfinished; setting the password clears it", async () => {
+  const store = memoryStore();
+  globalThis.localStorage = store;
+  try {
+    const { destinations } = await codeStep({ auth: { resetPasswordForEmail: async () => ({ error: null }), verifyOtp: async () => ({ error: null }) } });
+    assert.equal(destinations.length, 0, "not marked before the code is typed");
+    assert.equal(resetPendingLib.resetPending(store), false);
+    const { app, destinations: moved } = await codeStep({ auth: { resetPasswordForEmail: async () => ({ error: null }), verifyOtp: async () => ({ error: null }) } });
+    nodes(app.render(), (node) => node.props.id === "recovery-code")[0].props.onChange({ target: { value: "12345678" } });
+    await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+    assert.deepEqual(moved, ["/auth/reset-password"]);
+    assert.equal(resetPendingLib.resetPending(store), true);
+
+    const page = await recoveryPage({ client: { auth: { getSession: async () => ({ data: { session: { user: { id: "u" } } }, error: null }), updateUser: async () => ({ error: null }), signOut: async () => ({ error: null }) } } });
+    page.render(); await flush();
+    nodes(page.render(), (node) => node.props.id === "new-password")[0].props.onChange({ target: { value: "Brand-new-pass1" } });
+    nodes(page.render(), (node) => node.props.id === "confirm-password")[0].props.onChange({ target: { value: "Brand-new-pass1" } });
+    await recoveryForm(page.render()).props.onSubmit({ preventDefault() {} });
+    assert.equal(resetPendingLib.resetPending(store), false, "finished, so nothing is left to enforce");
+  } finally { delete globalThis.localStorage; }
+});
+
+test("Reset: leaving the reset page without a new password signs the person out; the reset page itself does not", async () => {
+  const store = memoryStore();
+  const signedOut = [];
+  const supabase = { auth: { signOut: async () => { signedOut.push(1); return { error: null }; } } };
+  assert.equal(await resetPendingLib.endUnfinishedReset(supabase, "/", store), false, "nothing pending, nobody is signed out");
+  resetPendingLib.markResetPending(store);
+  assert.equal(await resetPendingLib.endUnfinishedReset(supabase, "/auth/reset-password", store), false);
+  assert.equal(signedOut.length, 0);
+  assert.equal(await resetPendingLib.endUnfinishedReset(supabase, "/", store), true);
+  assert.equal(signedOut.length, 1);
+  assert.equal(resetPendingLib.resetPending(store), false);
+  assert.equal(await resetPendingLib.endUnfinishedReset(supabase, "/gigs", store), false, "only once");
+
+  resetPendingLib.markResetPending(store);
+  const failing = { auth: { signOut: async () => ({ error: { message: "offline" } }) } };
+  assert.equal(await resetPendingLib.endUnfinishedReset(failing, "/", store), false);
+  assert.equal(resetPendingLib.resetPending(store), true, "kept so the next page tries again");
+  const blocked = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); }, removeItem() { throw new Error("blocked"); } };
+  assert.equal(resetPendingLib.resetPending(blocked), false, "blocked storage never breaks the page");
 });

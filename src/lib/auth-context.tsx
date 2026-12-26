@@ -1,9 +1,11 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { usePathname } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import type { Profile } from "@/lib/database.types";
+import { endUnfinishedReset } from "@/lib/reset-pending";
 
 interface AuthContextValue {
   user: User | null;
@@ -25,6 +27,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profileError, setProfileError] = useState<string | null>(null);
   const activeUser = useRef<string | null>(null);
   const version = useRef(0);
+  const pathname = usePathname();
+
+  // An unfinished password reset ends in a sign-out as soon as the person is anywhere but the reset page.
+  useEffect(() => { void endUnfinishedReset(supabase, pathname); }, [supabase, pathname]);
 
   const loadProfile = useCallback(async (userId: string) => {
     const request = ++version.current;
