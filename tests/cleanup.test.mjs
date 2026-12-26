@@ -22,6 +22,7 @@ import * as startFlowLib from "../src/lib/start-flow.ts";
 import * as swipeLib from "../src/lib/swipe.ts";
 import * as gigDraftLib from "../src/lib/gig-draft.ts";
 import * as paymentMethodsLib from "../src/lib/payment-methods.ts";
+import * as adminLib from "../src/lib/admin.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
 // location.ts has extension-less relative imports (./journey, ./geocoding) that
@@ -126,6 +127,8 @@ async function component(path, name, overrides = {}) {
     "@/lib/disputes": disputeLib,
     "@/lib/service-sync": serviceSyncLib,
     "@/lib/payment-methods": paymentMethodsLib,
+    "@/lib/admin": adminLib,
+    "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
     "@/components/PaymentMethodChoice": { default: "payment-method-choice" },
     // The real draft rules, kept in the same fake storage the page under test is given.
@@ -6906,4 +6909,139 @@ test("Chat negotiation: a proposal can change only the payment method, and shows
   assert.match(lib.proposalAmountError("100", 100), /already the agreed price/);
   assert.equal(lib.proposalAmountError("100", 100, true), null, "same price is fine when the method changes");
   assert.match(lib.proposalAmountError("abc", 100, true), /positive price/);
+});
+
+// ===========================================================================
+// ESG-OPS-001: Admin Portal foundation (user / gig search, audit log)
+// ===========================================================================
+const adminRpc = (handlers, calls = []) => ({
+  ...fakeDb(() => ({ data: [], error: null })),
+  rpc: async (name, args) => { calls.push([name, JSON.parse(JSON.stringify(args ?? {}))]); const result = handlers[name]; return typeof result === "function" ? result(args) : result ?? { data: null, error: null }; },
+});
+const adminUser = (fields = {}) => ({ id: "u-1", username: "Alice", email: "alice@example.com", created_at: "2026-11-01T10:00:00Z", onboarding_completed_at: "2026-11-01T10:05:00Z", gigs_posted: 2, gigs_helped: 1, total_count: 1, ...fields });
+
+test("Admin lib: relationship labels explain why a gig matched, errors are told apart, ids are recognised", () => {
+  assert.deepEqual(adminLib.roleLines([{ user_id: "a", username: "Alice", role: "poster" }, { user_id: "b", username: "Bob", role: "claimant" }]), ["@Alice posted it", "@Bob sent an offer"]);
+  assert.match(adminLib.adminError({ code: "42501" }), /don't have access/);
+  assert.match(adminLib.adminError({ code: "P0002" }), /wasn't found/);
+  assert.equal(adminLib.adminError({ code: "22023", message: "Type at least 2 characters to search." }), "Type at least 2 characters to search.");
+  assert.match(adminLib.adminError({ code: "500" }), /Couldn't load/, "a failure is never shown as an empty result");
+  assert.equal(adminLib.isUuid("12345678-1234-1234-1234-123456789012"), true);
+  assert.equal(adminLib.isUuid("alice"), false);
+  assert.equal(adminLib.showingRange(25, 25, 140), "Showing 26–50 of 140");
+  assert.equal(adminLib.showingRange(0, 0, 0), "No results");
+});
+
+test("Admin: users are searched by one box and paginated; a failed search says so instead of showing no results", async () => {
+  const calls = [];
+  const client = adminRpc({ admin_search_users: { data: [adminUser({ total_count: 60 })], error: null } }, calls);
+  const app = await component("src/app/admin/users/page.tsx", "AdminUsers", { client });
+  app.render(); await flush();
+  nodes(app.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: " alice " } });
+  await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} }); await flush();
+  assert.deepEqual(calls, [["admin_search_users", { p_query: "alice", p_limit: 25, p_offset: 0 }]]);
+  const tree = app.render();
+  assert.match(textOf(tree), /@Alice/);
+  assert.equal(nodes(tree, (node) => node.type === "a")[0].props.href, "/admin/users/u-1");
+  const pager = nodes(tree, (node) => node.type === "admin-pager")[0];
+  assert.equal(pager.props.total, 60);
+  await pager.props.onPage(25); await flush();
+  assert.deepEqual(calls[1], ["admin_search_users", { p_query: "alice", p_limit: 25, p_offset: 25 }]);
+
+  const broken = await component("src/app/admin/users/page.tsx", "AdminUsers", { client: adminRpc({ admin_search_users: { data: null, error: { code: "500", message: "boom" } } }) });
+  broken.render(); await flush();
+  nodes(broken.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: "alice" } });
+  await nodes(broken.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} }); await flush();
+  assert.match(textOf(nodes(broken.render(), (node) => node.props.role === "alert")[0]), /Couldn't load/);
+  assert.doesNotMatch(textOf(broken.render()), /No users match/);
+});
+
+test("Admin: a one-letter search is not sent", async () => {
+  const calls = [];
+  const app = await component("src/app/admin/users/page.tsx", "AdminUsers", { client: adminRpc({}, calls) });
+  app.render(); await flush();
+  nodes(app.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: "a" } });
+  assert.equal(button(app.render(), "Search").props.disabled, true);
+});
+
+const detailRow = { id: "u-1", username: "Alice", email: "alice@example.com", email_confirmed_at: null, last_sign_in_at: null, phone: "5551234567", created_at: "2026-11-01T10:00:00Z",
+  onboarding_completed_at: null, terms_accepted_at: null, public_location_text: "Edmonton, Alberta", private_location_text: "Oliver", wom_count: 3, lemon_count: 0, money_made: 0,
+  is_admin: false, gigs_posted: 2, gigs_helped: 1, claims: 4, requests_received: 0 };
+const gigRow = (fields = {}) => ({ id: "g-1", title: "Rake leaves", service_type: "Lawn", status: "completed", amount: 50, created_at: "2026-11-02T10:00:00Z",
+  roles: [{ user_id: "u-1", username: "Alice", role: "poster" }, { user_id: "u-2", username: "Bob", role: "claimant" }], claim_ids: ["c-9"], dispute_id: null, total_count: 1, ...fields });
+
+test("Admin user page: shows the record, lists the user's gigs with why each matched, and narrows to gigs shared with a second user", async () => {
+  const calls = [];
+  const client = adminRpc({
+    admin_user_detail: { data: detailRow, error: null },
+    admin_user_gigs: { data: [gigRow()], error: null },
+    admin_search_users: { data: [adminUser({ id: "u-2", username: "Bob" }), adminUser({ id: "u-1" })], error: null },
+  }, calls);
+  const app = await component("src/app/admin/users/[id]/page.tsx", "AdminUser", { client });
+  app.render({ id: "u-1" }); await flush();
+  let tree = app.render({ id: "u-1" });
+  assert.match(textOf(tree), /@Alice/);
+  assert.match(textOf(tree), /alice@example\.com/);
+  assert.match(textOf(tree), /recorded in the audit log/);
+  await button(tree, "Show their gigs").props.onClick(); await flush();
+  assert.deepEqual(calls[1], ["admin_user_gigs", { p_user_id: "u-1", p_other_user_id: null, p_limit: 50, p_offset: 0 }]);
+  tree = app.render({ id: "u-1" });
+  assert.match(textOf(tree), /@Alice posted it/);
+  assert.match(textOf(tree), /@Bob sent an offer/);
+  assert.match(textOf(tree), /Claim c-9/);
+  nodes(tree, (node) => node.type === "input")[0].props.onChange({ target: { value: "bob" } });
+  await nodes(app.render({ id: "u-1" }), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} }); await flush();
+  assert.deepEqual(calls[2], ["admin_search_users", { p_query: "bob", p_limit: 5, p_offset: 0 }]);
+  assert.deepEqual(calls[3], ["admin_user_gigs", { p_user_id: "u-1", p_other_user_id: "u-2", p_limit: 50, p_offset: 0 }], "the user themselves is never offered as the second user");
+  assert.match(textOf(app.render({ id: "u-1" })), /Gigs involving @Alice and @Bob/);
+});
+
+test("Admin user page: refused or missing users show a clear message, not a blank record", async () => {
+  for (const [code, pattern] of [["42501", /don't have access/], ["P0002", /wasn't found/]]) {
+    const app = await component("src/app/admin/users/[id]/page.tsx", "AdminUser", { client: adminRpc({ admin_user_detail: { data: null, error: { code, message: "x" } } }) });
+    app.render({ id: "u-1" }); await flush();
+    assert.match(textOf(nodes(app.render({ id: "u-1" }), (node) => node.props.role === "alert")[0]), pattern);
+  }
+});
+
+test("Admin gigs: search sends the text, status and category, and a gig page lists its claims with their own IDs", async () => {
+  const calls = [];
+  const app = await component("src/app/admin/gigs/page.tsx", "AdminGigs", { client: adminRpc({ admin_search_gigs: { data: [{ id: "g-1", title: "Rake leaves", service_type: "Lawn", status: "active", amount: 50, agreed_amount: null, created_at: "2026-11-02T10:00:00Z", poster_id: "u-1", poster_username: "Alice", helper_id: null, helper_username: null, total_count: 1 }], error: null } }, calls) });
+  app.render(); await flush();
+  nodes(app.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: "rake" } });
+  nodes(app.render(), (node) => node.type === "select" && node.props.id === "gig-status")[0].props.onChange({ target: { value: "active" } });
+  await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} }); await flush();
+  assert.deepEqual(calls[0], ["admin_search_gigs", { p_query: "rake", p_status: "active", p_service: null, p_limit: 25, p_offset: 0 }]);
+  assert.match(textOf(app.render()), /Rake leaves/);
+
+  const detail = { id: "g-1", title: "Rake leaves", description: "Front yard", service_type: "Lawn", status: "completed", amount: 50, agreed_amount: 45, price_type: "negotiable",
+    payment_methods: ["cash", "zelle"], agreed_payment_method: "zelle", scheduled_at: null, location_text: "Edmonton", created_at: "2026-11-02T10:00:00Z",
+    poster: { id: "u-1", username: "Alice" }, helper: { id: "u-2", username: "Bob" }, requested_helper_id: null,
+    claims: [{ id: "c-9", provider_id: "u-2", username: "Bob", state: "selected", offer_amount: 45, payment_method: "zelle", created_at: "2026-11-02T11:00:00Z" }],
+    dispute: { id: "d-1", status: "open", settlement_status: "reported" } };
+  const page = await component("src/app/admin/gigs/[id]/page.tsx", "AdminGig", { client: adminRpc({ admin_gig_detail: { data: detail, error: null } }) });
+  page.render({ id: "g-1" }); await flush();
+  const text = textOf(page.render({ id: "g-1" }));
+  assert.match(text, /agreed 45 CAD \(Zelle\)/);
+  assert.match(text, /Cash, Zelle/);
+  assert.match(text, /Claim ID c-9/);
+  assert.match(text, /Dispute: reported/);
+});
+
+test("Admin frame: only an administrator sees the admin pages; everyone else is told it is not for them", async () => {
+  const frame = async (isAdmin) => {
+    const app = await component("src/app/admin/layout.tsx", "AdminFrame", { client: adminRpc({ is_esg_admin: { data: isAdmin, error: null } }) });
+    app.render({ children: "inside" }); await flush();
+    return textOf(app.render({ children: "inside" }));
+  };
+  assert.match(await frame(true), /inside/);
+  assert.doesNotMatch(await frame(false), /inside/);
+  assert.match(await frame(false), /administrators only/);
+});
+
+test("Admin audit page lists who did what and is read-only", async () => {
+  const app = await component("src/app/admin/audit/page.tsx", "AdminAudit", { client: adminRpc({ admin_audit_events: { data: [{ id: 1, admin_id: "a", admin_username: "Owner", action: "user_view", target_type: "user", target_id: "u-1", detail: {}, created_at: "2026-11-03T10:00:00Z", total_count: 1 }], error: null } }) });
+  app.render(); await flush();
+  assert.match(textOf(app.render()), /@Owner Opened a user · user u-1/);
+  assert.equal(nodes(app.render(), (node) => node.type === "button").filter((node) => !/Previous|Next/.test(textOf(node))).length, 0);
 });

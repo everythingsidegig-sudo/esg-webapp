@@ -345,3 +345,26 @@ test("ESG-PAY-001: migration 0048 stores offered, claimed and agreed payment met
   }
   assert.doesNotMatch(sql.replace(/--.*$/gm, ""), /grant\s+execute[^;]*\bto\s+(anon|public)\b/i);
 });
+
+test("ESG-OPS-001: admin paths survive sign-in, and nothing else under /admin does", () => {
+  for (const path of ["/admin", "/admin/users", "/admin/gigs", "/admin/audit", "/admin/users/12345678-1234-1234-1234-123456789012", "/admin/gigs/12345678-1234-1234-1234-123456789012"]) assert.equal(safeNext(path), path);
+  for (const path of ["/admin/secret", "/admin/users/not-an-id", "/admin//evil.invalid", "/administrator"]) assert.equal(safeNext(path), "/");
+});
+
+test("ESG-OPS-001: migration 0049 makes the audit log append-only and every admin function check the caller", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000049_admin_foundation.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  assert.match(code, /create trigger trg_admin_audit_log_append_only before update or delete/i);
+  assert.match(code, /before truncate on public\.admin_audit_log/i);
+  assert.match(code, /revoke all on public\.admin_audit_log from anon, authenticated/i);
+  assert.doesNotMatch(code, /grant[^;]*on public\.admin_audit_log/i, "no client can touch the log directly");
+  const functions = [...code.matchAll(/create function public\.(admin_[a-z_]+)\(/gi)].map((match) => match[1]);
+  assert.deepEqual(functions.sort(), ["admin_audit_events", "admin_gig_detail", "admin_search_gigs", "admin_search_users", "admin_user_detail", "admin_user_gigs"]);
+  for (const name of functions) {
+    const body = code.slice(code.indexOf(`create function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.match(body, /perform esg_private\.require_admin\(\)/, `${name} checks the caller is an administrator first`);
+    assert.match(body, /security definer/i, name);
+  }
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
