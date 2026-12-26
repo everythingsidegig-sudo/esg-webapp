@@ -14,7 +14,8 @@ import { resolveAreaQuery } from "@/lib/area-lookup";
 import { postcodeCandidates } from "@/lib/zip-location";
 import type { AreaMatch } from "@/lib/area-search";
 import { offeredCategories } from "@/lib/helper-offers";
-import { SERVICE_TYPES } from "@/lib/services";
+import { SERVICE_TYPES, categoryIdFor } from "@/lib/services";
+import { categoryIcon } from "@/lib/service-selection";
 import { CURRENCY } from "@/lib/money";
 import { PRICE_CHOICES, requestUsername, requestableCategories } from "@/lib/helper-request";
 import { loadTagCatalog, MAX_GIG_TAGS } from "@/lib/tags";
@@ -380,8 +381,8 @@ function PostGigForm() {
     <fieldset disabled={submitting || !!retained} className="space-y-4">
       <div role="radiogroup" aria-labelledby="category-label">
         <p id="category-label" className="text-sm font-medium">Choose a category</p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {categoryChoices.map((item, index) => <SelectionChip key={item} role="radio"
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          {categoryChoices.map((item, index) => <SelectionChip key={item} role="radio" icon={categoryIcon(categoryIdFor(item) ?? "")}
             selected={serviceType === item} tabIndex={serviceType === item ? 0 : -1}
             onClick={() => { setServiceType(item); setTagIds([]); }}
             onKeyDown={(event) => {

@@ -43,3 +43,22 @@ test('short inputs do not fetch; failed and aborted searches do not return inven
   const controller = new AbortController(); controller.abort();
   await assert.rejects(load(async (_url, options) => { assert.equal(options.signal.aborted, true); throw new Error('aborted'); }).searchAreas('Sunnyvale', controller.signal));
 });
+test('when the main area search is unreachable, a city is found through the fallback service', async () => {
+  const seen = [];
+  const api = load(async (url) => {
+    seen.push(String(url.hostname));
+    if (url.hostname === 'photon.komoot.io') throw new Error('unavailable');
+    return { ok: true, json: async () => ({ results: [{ name: 'Edmonton', admin1: 'Alberta', country: 'Canada', latitude: 53.55014, longitude: -113.46871 }] }) };
+  });
+  const [match] = await api.searchAreas('Edmonton', new AbortController().signal);
+  assert.deepEqual([match.label, match.areaLabel, match.lat, match.lng], ['Edmonton, Alberta, Canada', 'Edmonton, Alberta, Canada', 53.55, -113.47]);
+  assert.deepEqual(seen, ['photon.komoot.io', 'geocoding-api.open-meteo.com']);
+});
+test('a cancelled search does not fall back, and a fallback with no matches is an empty result', async () => {
+  const controller = new AbortController(); controller.abort();
+  let calls = 0;
+  await assert.rejects(load(async () => { calls += 1; throw new Error('aborted'); }).searchAreas('Edmonton', controller.signal));
+  assert.equal(calls, 1);
+  const api = load(async (url) => { if (url.hostname === 'photon.komoot.io') throw new Error('x'); return { ok: true, json: async () => ({}) }; });
+  assert.equal((await api.searchAreas('Nowhereville', new AbortController().signal)).length, 0);
+});
