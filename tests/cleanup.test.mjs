@@ -24,6 +24,7 @@ import * as gigDraftLib from "../src/lib/gig-draft.ts";
 import * as paymentMethodsLib from "../src/lib/payment-methods.ts";
 import * as adminLib from "../src/lib/admin.ts";
 import * as authCodeLib from "../src/lib/auth-code.ts";
+import * as analyticsLib from "../src/lib/admin-analytics.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
 // location.ts has extension-less relative imports (./journey, ./geocoding) that
@@ -130,6 +131,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/payment-methods": paymentMethodsLib,
     "@/lib/admin": adminLib,
     "@/lib/auth-code": authCodeLib,
+    "@/lib/admin-analytics": analyticsLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
     "@/components/PaymentMethodChoice": { default: "payment-method-choice" },
@@ -7071,4 +7073,87 @@ test("forgot-password: a wrong code still fails when someone ELSE is signed in o
   await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
   assert.deepEqual(destinations, []);
   assert.equal(String(nodes(app.render(), (node) => node.props.role === "alert")[0].props.children), "Verification code expired.");
+});
+
+// ===========================================================================
+// ESG-OPS-001 sections 14-17: dashboard and category analytics
+// ===========================================================================
+test("Dashboard maths: a zero denominator is N/A, percentages have one decimal, times are readable, completion counts final outcomes only", () => {
+  const lib = analyticsLib;
+  assert.equal(lib.percent(0, 0), "N/A");
+  assert.equal(lib.percent(1, 3), "33.3%");
+  assert.equal(lib.percent(5, 5), "100.0%");
+  assert.equal(lib.average(7, 0), "N/A");
+  assert.equal(lib.average(7, 2), "3.5");
+  assert.equal(lib.formatDuration(null), "N/A");
+  assert.equal(lib.formatDuration(45), "45 sec");
+  assert.equal(lib.formatDuration(1800), "30 min");
+  assert.equal(lib.formatDuration(7200), "2 hours");
+  assert.equal(lib.formatDuration(259200), "3 days");
+  assert.equal(lib.completionRate({ completed: 3, cancelled: 1, disputed: 9, active: 20 }), "75.0%", "open and disputed gigs are outside the rate");
+  assert.equal(lib.completionRate({ active: 4 }), "N/A");
+  assert.equal(lib.barWidth(0, 10), 0);
+  assert.equal(lib.barWidth(1, 1000), 2, "a non-zero count is always visible");
+  assert.equal(lib.barWidth(10, 10), 100);
+  const rows = [{ id: "c1", name: "B", count: 0 }, { id: "c2", name: "A", count: 2 }, { id: "c3", name: "C", count: 5 }];
+  assert.deepEqual(lib.visibleCategories(rows, false, "order").map((row) => row.id), ["c2", "c3"]);
+  assert.deepEqual(lib.visibleCategories(rows, true, "count").map((row) => row.id), ["c3", "c2", "c1"]);
+  assert.equal(lib.moneyText(1500, "CAD"), "1,500 CAD");
+  assert.equal(lib.moneyText(null, "CAD"), "—");
+});
+
+const dashboardData = (market = "all") => ({
+  basis: { timezone: "America/Edmonton", from: "2026-12-20", to: "2026-12-26", market, as_of: "2026-12-26T18:00:00Z" },
+  users: { registered_total: 40, new_in_period: 6, active_in_period: 11, suspended: null },
+  gigs: { posted: 10, posted_public: 8, posted_direct: 2, fixed_price: 6, negotiable: 4, by_status: { completed: 3, cancelled: 1, active: 4, disputed: 2 } },
+  flow: { active_now: 9, in_progress_now: 2, claims_in_period: 14, disputes_opened_in_period: 2, cohort_claimed: 7, cohort_claims: 15, cohort_matched_now: 4, cohort_ever_matched: 5,
+    cohort_with_dispute: 2, first_claim_seconds_median: 5400, first_claim_seconds_average: 7200 },
+  trend: [{ date: "2026-12-25", gigs: 3, claims: 5 }, { date: "2026-12-26", gigs: 0, claims: 0 }],
+  finance: [{ market: "edmonton", currency: "CAD", posted: 8, posted_total: 800, agreed: 3, agreed_total: 270, paid_reports: 0, paid_total: null, received_reports: 0, received_total: null },
+    { market: "bay_area", currency: "USD", posted: 2, posted_total: 300, agreed: 0, agreed_total: null, paid_reports: 1, paid_total: 120, received_reports: 0, received_total: null }],
+});
+const categoryData = () => ({ basis: dashboardData().basis, metric: "posted", categories: [{ id: "c1", name: "Home Cleaning", count: 6 }, { id: "c2", name: "Handyman", count: 0 }], unclassified: 4, total: 10 });
+
+test("Admin dashboard: asks for the chosen period and market, states its basis, and shows N/A, not zero, where something is not measured", async () => {
+  const calls = [];
+  const client = adminRpc({ admin_dashboard: { data: dashboardData(), error: null }, admin_category_analytics: { data: categoryData(), error: null } }, calls);
+  const app = await component("src/app/admin/dashboard/page.tsx", "AdminDashboard", { client, mocks: { "@/components/CategoryBars": { default: "category-bars" } } });
+  app.render(); await flush();
+  assert.deepEqual(calls.map(([name, args]) => [name, args.p_period, args.p_market]), [["admin_dashboard", "7d", "all"], ["admin_category_analytics", "7d", "all"]]);
+  const text = textOf(app.render());
+  assert.match(text, /dates inclusive, America\/Edmonton time/);
+  assert.match(text, /All markets are reported on Edmonton time/);
+  assert.match(text, /Suspended\s*N\/A/, "suspension is not recorded, so it is N/A and not 0");
+  assert.match(text, /Completion rate\s*75\.0%/);
+  assert.match(text, /Time to first offer\s*1\.5 hours/);
+  assert.match(text, /800 CAD/);
+  assert.match(text, /300 USD/);
+  assert.doesNotMatch(text, /1,?100 /, "currencies are never added together");
+  assert.match(text, /No reports/, "no payment report is not a zero payment");
+  const bars = nodes(app.render(), (node) => node.type === "category-bars")[0];
+  assert.equal(bars.props.unclassified, 4);
+  assert.equal(bars.props.total, 10);
+});
+
+test("Admin dashboard: changing market or measure asks again; a failed load shows an error instead of zeros; a custom range waits for both dates", async () => {
+  const calls = [];
+  const client = adminRpc({ admin_dashboard: { data: dashboardData("edmonton"), error: null }, admin_category_analytics: { data: categoryData(), error: null } }, calls);
+  const app = await component("src/app/admin/dashboard/page.tsx", "AdminDashboard", { client, mocks: { "@/components/CategoryBars": { default: "category-bars" } } });
+  app.render(); await flush();
+  nodes(app.render(), (node) => node.type === "select" && textOf(node).includes("Edmonton"))[0].props.onChange({ target: { value: "edmonton" } });
+  app.render(); await flush();
+  assert.equal(calls.at(-2)[1].p_market, "edmonton");
+  nodes(app.render(), (node) => node.type === "select" && textOf(node).includes("Completed"))[0].props.onChange({ target: { value: "completed" } });
+  app.render(); await flush();
+  assert.equal(calls.at(-1)[1].p_metric, "completed");
+  const before = calls.length;
+  nodes(app.render(), (node) => node.type === "select" && textOf(node).includes("Custom"))[0].props.onChange({ target: { value: "custom" } });
+  app.render(); await flush();
+  assert.equal(calls.length, before, "no request until both dates are chosen");
+  assert.match(textOf(app.render()), /Choose a start date and an end date/);
+
+  const broken = await component("src/app/admin/dashboard/page.tsx", "AdminDashboard", { client: adminRpc({ admin_dashboard: { data: null, error: { code: "42501" } }, admin_category_analytics: { data: null, error: { code: "42501" } } }), mocks: { "@/components/CategoryBars": { default: "category-bars" } } });
+  broken.render(); await flush();
+  assert.match(textOf(nodes(broken.render(), (node) => node.props.role === "alert")[0]), /don't have access/);
+  assert.doesNotMatch(textOf(broken.render()), /Registered/);
 });

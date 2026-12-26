@@ -8,6 +8,7 @@ import { createClient } from "@/lib/supabase/client";
 
 const LINKS = [
   { href: "/admin", label: "Home" },
+  { href: "/admin/dashboard", label: "Dashboard" },
   { href: "/admin/users", label: "Users" },
   { href: "/admin/gigs", label: "Gigs" },
   { href: "/admin/disputes", label: "Disputes" },

@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 const CARDS = [
+  { href: "/admin/dashboard", title: "Dashboard", text: "Marketplace health: users, gigs, offers, disputes, value and categories." },
   { href: "/admin/users", title: "Users", text: "Find a member by username, email or ID and see their record and gigs." },
   { href: "/admin/gigs", title: "Gigs", text: "Search gigs by ID, title, status or category." },
   { href: "/admin/disputes", title: "Disputes", text: "Review reported disputes and close them." },

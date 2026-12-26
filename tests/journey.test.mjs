@@ -368,3 +368,22 @@ test("ESG-OPS-001: migration 0049 makes the audit log append-only and every admi
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
+
+test("ESG-OPS-001: migration 0050 limits the dashboard to administrators, never mixes currencies, and keeps unclassified gigs", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000050_admin_analytics.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  for (const name of ["admin_dashboard", "admin_category_analytics"]) {
+    const body = code.slice(code.indexOf(`create function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.match(body, /perform esg_private\.require_admin\(\)/, name);
+    assert.match(body, /security definer/i, name);
+    assert.match(body, /admin_log\(/, `${name} is logged`);
+  }
+  assert.match(code, /when 'edmonton' then 'CAD' when 'bay_area' then 'USD'/);
+  assert.match(code, /group by 1, 2\) f/, "value is grouped by market and currency, never summed across them");
+  assert.match(code, /'unclassified', v_unclassified|'unclassified'/, "a gig outside the catalog is reported, not dropped");
+  assert.match(code, /'America\/Edmonton'/);
+  assert.match(code, /'America\/Los_Angeles'/);
+  assert.match(code, /'suspended', null/, "not recorded yet, so null and not 0");
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
