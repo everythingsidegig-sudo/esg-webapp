@@ -4,6 +4,7 @@ const CARDS = [
   { href: "/admin/dashboard", title: "Dashboard", text: "Marketplace health: users, gigs, offers, disputes, value and categories." },
   { href: "/admin/users", title: "Users", text: "Find a member by username, email or ID and see their record and gigs." },
   { href: "/admin/gigs", title: "Gigs", text: "Search gigs by ID, title, status or category." },
+  { href: "/admin/notifications", title: "Notifications", text: "See what members were sent, and send a notice to the people affected." },
   { href: "/admin/safety", title: "Safety reports", text: "Reports about members and gigs: review, note, prioritise and close." },
   { href: "/admin/disputes", title: "Disputes", text: "Review reported disputes and close them." },
   { href: "/admin/catalog-exceptions", title: "Catalog", text: "Services waiting for a person to decide." },

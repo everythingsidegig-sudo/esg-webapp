@@ -76,6 +76,7 @@ function AdminUser({ id }: { id: string }) {
       <Link href="/admin/users" className="touch-link text-sm font-medium text-brand-700">← Users</Link>
       <h1 className="text-2xl font-extrabold">@{detail.username}{detail.is_admin && <span className="ml-2 rounded-full bg-brand-100 px-2 py-0.5 text-xs font-medium text-brand-800">Admin</span>}</h1>
       <p className="text-xs text-neutral-500">Opening this page was recorded in the audit log. User ID {detail.id}</p>
+      <Link href={`/admin/notifications?audience=user&id=${detail.id}`} className="touch-link text-sm font-medium text-brand-700">Send a notice</Link>
       <dl className="rounded-2xl border border-neutral-200 bg-white p-4">
         {row("Email", detail.email)}
         {row("Email confirmed", when(detail.email_confirmed_at))}
