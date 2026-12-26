@@ -7655,3 +7655,61 @@ test("ESG-OPS-001: migration 0054 gates publishing on the approved version, neve
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
+
+// ===========================================================================
+// ESG-OPS-001 section 13: marketplace settings
+// ===========================================================================
+const settingsData = () => ({
+  categories: [
+    { id: "cleaning", name: "Cleaning", enabled: true, gigs: 3, can_enable: false, services: [{ id: "deep", name: "Deep clean", enabled: true, requires_verification: false, can_enable: false }] },
+    { id: "taxi", name: "Taxi Rides", enabled: false, gigs: 0, can_enable: false, services: [] },
+    { id: "moving", name: "Moving", enabled: false, gigs: 1, can_enable: true, services: [{ id: "van", name: "Van help", enabled: false, requires_verification: true, can_enable: false }] },
+  ],
+  changes: [{ id: 7, setting: "category", target_name: "Moving", old_enabled: true, new_enabled: false, reason: "Safety review", effective_at: "2026-12-20T10:00:00Z", rollback_of: null, admin: "Owner", can_rollback: true }],
+});
+
+test("Admin settings: a service is turned off with the value the screen saw, only what an admin turned off can be turned on, and a change can be undone", async () => {
+  const calls = [];
+  const mocks = { "@/components/AdminReasonAction": { default: "reason-action" } };
+  const app = await component("src/app/admin/settings/page.tsx", "AdminSettings", { client: adminRpc({ admin_marketplace_settings: { data: settingsData(), error: null }, admin_set_service_enabled: { data: null, error: null }, admin_rollback_setting_change: { data: null, error: { code: "P0001", message: "A later change exists for this service. Undo that one first." } } }, calls), mocks });
+  app.render(); await flush();
+  const text = textOf(app.render());
+  assert.match(text, /Recorded in the audit log|recorded in the audit log/);
+  assert.match(text, /Moving turned off by @Owner/);
+  assert.match(text, /Notification templates:\s*not editable yet/);
+  assert.match(text, /3 gigs so far/);
+  const labels = nodes(app.render(), (node) => node.type === "reason-action").map((node) => node.props.label);
+  assert.deepEqual(labels, ["Turn off Cleaning", "Turn off Deep clean", "Turn on Moving", "Undo this change"],
+    "no switch for Taxi (off in the catalog) or for a service that needs verification");
+  const actions = nodes(app.render(), (node) => node.type === "reason-action");
+  assert.equal(await actions[0].props.run("Seasonal pause"), null);
+  assert.deepEqual(calls.find(([name]) => name === "admin_set_service_enabled")[1], { p_setting: "category", p_target_id: "cleaning", p_enabled: false, p_was_enabled: true, p_reason: "Seasonal pause" });
+  await actions[2].props.run("Reviewed again");
+  assert.deepEqual(calls.filter(([name]) => name === "admin_set_service_enabled")[1][1], { p_setting: "category", p_target_id: "moving", p_enabled: true, p_was_enabled: false, p_reason: "Reviewed again" });
+  assert.match(await actions[3].props.run("Mistake"), /later change exists/);
+  assert.deepEqual(calls.find(([name]) => name === "admin_rollback_setting_change")[1], { p_change_id: 7, p_reason: "Mistake" });
+});
+
+test("ESG-OPS-001: migration 0055 only flips availability, never deletes, checks the value seen, and refuses to enable what the catalog turned off", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000055_marketplace_settings.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  for (const name of ["admin_marketplace_settings", "admin_set_service_enabled", "admin_rollback_setting_change"]) {
+    const body = code.slice(code.indexOf(`create function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.match(body, /require_admin\(\)/, name);
+    assert.match(body, /security definer/i, name);
+  }
+  const set = code.slice(code.indexOf("create function public.admin_set_service_enabled(")).split(/\n\$\$;/)[0];
+  assert.match(set, /for update;/);
+  assert.match(set, /changed by someone else/);
+  assert.match(set, /requires_verification/);
+  assert.match(set, /Only a service an administrator switched off/);
+  assert.match(set, /char_length\(v_reason\) < 5/);
+  const back = code.slice(code.indexOf("create function public.admin_rollback_setting_change(")).split(/\n\$\$;/)[0];
+  assert.match(back, /A later change exists/);
+  assert.match(back, /already undone/);
+  assert.doesNotMatch(code.replace(/create trigger[\s\S]*?;/g, ""), /\bdelete from\b|\bdrop table\b/i);
+  assert.doesNotMatch(code, /update public\.(service_categories|services) set (name|id|category_id|sort_order)/, "only the enabled flag changes");
+  assert.match(code, /before update or delete on public\.admin_setting_changes/);
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
