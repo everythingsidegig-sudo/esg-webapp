@@ -34,7 +34,7 @@ export default function AdminUsers() {
       <form onSubmit={(event) => { event.preventDefault(); void run(text.trim(), 0); }} className="flex gap-2">
         <label className="sr-only" htmlFor="user-search">Search users</label>
         <input id="user-search" value={text} onChange={(event) => setText(event.target.value)} maxLength={200}
-          placeholder="Username, email or user ID" className="min-h-11 flex-1 rounded-xl border border-neutral-300 px-3" />
+          placeholder="Username, email, ESG-USR number or ID" className="min-h-11 flex-1 rounded-xl border border-neutral-300 px-3" />
         <button type="submit" disabled={busy || text.trim().length < 2} className="min-h-11 rounded-xl bg-brand-600 px-5 font-semibold text-white disabled:opacity-60">{busy ? "Searching…" : "Search"}</button>
       </form>
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
@@ -46,7 +46,7 @@ export default function AdminUsers() {
               {rows.map((row) => (
                 <li key={row.id}>
                   <Link href={`/admin/users/${row.id}`} className="block rounded-2xl border border-neutral-200 bg-white p-3 shadow-sm hover:border-brand-300">
-                    <span className="font-semibold">@{row.username}</span>
+                    <span className="font-semibold">@{row.username}</span>{row.user_reference && <span className="ml-2 text-xs text-neutral-500">{row.user_reference}</span>}
                     <span className="block text-sm text-neutral-600">{row.email ?? "No email"}</span>
                     <span className="block text-xs text-neutral-500">Joined {new Date(row.created_at).toLocaleDateString()} · {row.gigs_posted} posted · {row.gigs_helped} helped{row.onboarding_completed_at ? "" : " · setup not finished"}</span>
                   </Link>

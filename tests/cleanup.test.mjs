@@ -7844,3 +7844,37 @@ test("ESG-OPS-001: migration 0057 needs every administrator's own approval and a
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
+
+test("Readable IDs: admin lists show the ESG-USR reference next to the name, and a missing one is not invented", async () => {
+  const users = await component("src/app/admin/users/page.tsx", "AdminUsers", { client: adminRpc({ admin_search_users: { data: [adminUser({ user_reference: "ESG-USR-000125" }), adminUser({ id: "u-2", username: "Bob" })], error: null } }), mocks: { "@/components/AdminPager": { default: "pager" } } });
+  nodes(users.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: "esg-usr-125" } });
+  await nodes(users.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} }); await flush();
+  const text = textOf(users.render());
+  assert.match(text, /@Alice\s*ESG-USR-000125/);
+  assert.doesNotMatch(text, /@Bob\s*ESG-USR/);
+  assert.match(nodes(users.render(), (node) => node.type === "input")[0].props.placeholder, /ESG-USR number/);
+});
+
+test("ESG-OPS-001 section 4: migration 0058 numbers from a sequence, never reuses or changes a number, numbers old rows once oldest first, and searches by alias after the admin check", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000058_readable_ids.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  assert.match(code, /create sequence esg_private\.user_reference_seq as bigint minvalue 1 start 1 no cycle/);
+  assert.match(code, /create sequence esg_private\.gig_reference_seq as bigint minvalue 1 start 1 no cycle/);
+  assert.match(code, /unique \(reference\)/, "globally unique");
+  assert.match(code, /before update or delete on public\.admin_references/, "immutable");
+  assert.match(code, /revoke all on public\.admin_references from anon, authenticated/, "members cannot read it");
+  assert.match(code, /when p_number < 1000000 then pg_catalog\.lpad\(p_number::text, 6, '0'\) else p_number::text/, "six digits, then it just grows");
+  assert.match(code, /order by p\.created_at, p\.id/, "oldest first, deterministic");
+  assert.match(code, /order by g\.created_at, g\.id/);
+  assert.equal((code.match(/not exists \(select 1 from public\.admin_references x/g) ?? []).length, 2, "the backfill only touches rows with no reference, so it can be re-run");
+  assert.match(code, /create trigger trg_assign_user_reference after insert on public\.profiles/);
+  assert.match(code, /create trigger trg_assign_gig_reference after insert on public\.gigs/);
+  for (const name of ["admin_search_users", "admin_user_detail", "admin_search_gigs", "admin_gig_detail"]) {
+    const body = code.slice(code.indexOf(`function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.ok(body.indexOf("require_admin()") > 0, name);
+  }
+  const search = code.slice(code.indexOf("function public.admin_search_users(")).split(/\n\$\$;/)[0];
+  assert.ok(search.indexOf("require_admin()") < search.indexOf("resolve_reference"), "the alias is resolved only after the administrator check");
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
