@@ -4,6 +4,7 @@ import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import AdminPager from "@/components/AdminPager";
 import AdminUserControls from "@/components/AdminUserControls";
+import AdminProfileEdit from "@/components/AdminProfileEdit";
 import StatusBadge from "@/components/StatusBadge";
 import { createClient } from "@/lib/supabase/client";
 import { formatMoney } from "@/lib/money";
@@ -80,6 +81,7 @@ function AdminUser({ id }: { id: string }) {
       <Link href={`/admin/notifications?audience=user&id=${detail.id}`} className="touch-link text-sm font-medium text-brand-700">Send a notice</Link>
       <Link href={`/admin/assisted/new?poster=${detail.id}&name=${encodeURIComponent(detail.username)}`} className="touch-link text-sm font-medium text-brand-700">Prepare a draft gig for this member</Link>
       <AdminUserControls userId={detail.id} />
+      <AdminProfileEdit userId={detail.id} />
       <dl className="rounded-2xl border border-neutral-200 bg-white p-4">
         {row("Email", detail.email)}
         {row("Email confirmed", when(detail.email_confirmed_at))}

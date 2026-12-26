@@ -6,7 +6,7 @@ import { createClient } from "@/lib/supabase/client";
 import { adminError } from "@/lib/admin";
 import { actionLabel } from "@/lib/admin-actions";
 
-type Controls = { hidden_at: string | null; history: { action: string; reason: string; admin: string | null; created_at: string }[] };
+type Controls = { hidden_at: string | null; status?: string; can_cancel?: boolean; history: { action: string; reason: string; admin: string | null; created_at: string }[] };
 
 // ESG-OPS-001 6.2: take a gig out of browse and search (and stop new offers) without deleting anything.
 export default function AdminGigControls({ gigId }: { gigId: string }) {
@@ -39,6 +39,19 @@ export default function AdminGigControls({ gigId }: { gigId: string }) {
           setReload((value) => value + 1);
           return null;
         }} />
+      {controls.can_cancel && (
+        <div className="space-y-2 border-t border-neutral-100 pt-3">
+          <p className="text-sm"><strong>Status:</strong> {controls.status?.replace(/_/g, " ")}</p>
+          <p className="text-xs text-neutral-500">Cancelling ends the gig for everyone on it: pending offers are declined, and the poster, the helper and anyone with an offer are told. Chats and records are kept. Use it only for safety or operational reasons.</p>
+          <AdminReasonAction danger label="Cancel this gig" confirmText="Cancel this gig? Everyone on it is told, and it cannot be reopened."
+            run={async (reason) => {
+              const { error: failure } = await supabase.rpc("admin_cancel_gig", { p_gig_id: gigId, p_was_status: controls.status, p_reason: reason });
+              if (failure) return adminError(failure);
+              setReload((value) => value + 1);
+              return null;
+            }} />
+        </div>
+      )}
       {controls.history.length > 0 && (
         <ul aria-label="Action history" className="space-y-1 border-t border-neutral-100 pt-3 text-sm">
           {controls.history.map((item, index) => (
