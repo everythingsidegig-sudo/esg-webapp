@@ -30,6 +30,7 @@ import * as safetyLib from "../src/lib/safety.ts";
 import * as noticesLib from "../src/lib/notices.ts";
 import * as assistedLib from "../src/lib/assisted.ts";
 import * as adminAccessLib from "../src/lib/admin-access.ts";
+import * as adminProfileLib from "../src/lib/admin-profile.ts";
 import * as adminActionsLib from "../src/lib/admin-actions.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
@@ -130,6 +131,7 @@ async function component(path, name, overrides = {}) {
     "@/components/ProfilePhoto": { default: "profile-photo" },
     "@/components/ReportButton": { default: "report-button" },
     "@/components/AdminUserControls": { default: "admin-user-controls" },
+    "@/components/AdminProfileEdit": { default: "admin-profile-edit" },
     "@/components/AssistedDraftNotice": { default: "assisted-draft-notice" },
     "@/components/AdminGigControls": { default: "admin-gig-controls" },
     "@/components/OfferedServices": { default: "offered-services" },
@@ -147,6 +149,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/notices": noticesLib,
     "@/lib/assisted": assistedLib,
     "@/lib/admin-access": adminAccessLib,
+    "@/lib/admin-profile": adminProfileLib,
     "@/lib/admin-actions": adminActionsLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
@@ -7891,4 +7894,75 @@ test("Post a Gig no longer offers a category an administrator turned off, and mo
   assert.equal(selected[0].props.children, names[0]);
   const lib = await import("../src/lib/services.ts");
   await assert.rejects(lib.loadDisabledCategoryIds({ from: () => ({ select: () => ({ eq: async () => ({ data: null, error: new Error("down") }) }) }) }), /down/);
+});
+
+test("Admin gig controls: cancel is offered only for a gig that can be cancelled, and carries the status the screen saw", async () => {
+  const calls = [];
+  const mocks = { "@/components/AdminReasonAction": { default: "reason-action" } };
+  const app = await component("src/components/AdminGigControls.tsx", "AdminGigControls", { client: adminRpc({ admin_gig_controls: { data: { hidden_at: null, status: "in_progress", can_cancel: true, history: [] }, error: null }, admin_cancel_gig: { data: null, error: null } }, calls), mocks });
+  const props = { gigId: "g-1" };
+  app.render(props); await flush();
+  const actions = nodes(app.render(props), (node) => node.type === "reason-action");
+  assert.deepEqual(actions.map((node) => node.props.label), ["Hide from browse and search", "Cancel this gig"]);
+  assert.equal(await actions[1].props.run("Unsafe meeting place"), null);
+  assert.deepEqual(calls.find(([name]) => name === "admin_cancel_gig")[1], { p_gig_id: "g-1", p_was_status: "in_progress", p_reason: "Unsafe meeting place" });
+  const done = await component("src/components/AdminGigControls.tsx", "AdminGigControls", { client: adminRpc({ admin_gig_controls: { data: { hidden_at: null, status: "completed", can_cancel: false, history: [] }, error: null } }), mocks });
+  done.render(props); await flush();
+  assert.deepEqual(nodes(done.render(props), (node) => node.type === "reason-action").map((node) => node.props.label), ["Hide from browse and search"]);
+});
+
+test("Admin profile edit: only the approved fields, a reason is required, the screen's current value travels with the edit, and the history shows redacted values", async () => {
+  const calls = [];
+  const data = { phone: "5551234567", skills_other_text: "Knitting", services_other_text: null, has_photo: true, skills_has_other: true, services_has_other: false,
+    history: [{ field: "phone", before: "••••••••67", after: "••••••••90", reason: "Member asked by phone", admin: "Owner", created_at: "2026-12-20T10:00:00Z" }] };
+  const app = await component("src/components/AdminProfileEdit.tsx", "AdminProfileEdit", { client: adminRpc({ admin_profile_fields: { data, error: null }, admin_edit_profile_field: { data: null, error: null } }, calls), globals: { window: { confirm: () => true } } });
+  const props = { userId: "u-1" };
+  app.render(props); await flush();
+  let tree = app.render(props);
+  const select = nodes(tree, (node) => node.type === "select")[0];
+  assert.deepEqual(nodes(select, (node) => node.type === "option").map((node) => node.props.value), ["phone", "skills_other_text", "services_other_text", "photo_url"]);
+  assert.match(textOf(tree), /••••••••67 → ••••••••90/);
+  assert.doesNotMatch(textOf(nodes(tree, (node) => node.props["aria-label"] === "Edit history")[0]), /5551234567/, "the history never holds the number itself");
+  const [valueInput] = nodes(tree, (node) => node.type === "input");
+  valueInput.props.onChange({ target: { value: "5559990000" } });
+  await button(app.render(props), "Save change").props.onClick();
+  assert.match(textOf(app.render(props)), /Write the reason/);
+  nodes(app.render(props), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "Member asked by phone" } });
+  await button(app.render(props), "Save change").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "admin_edit_profile_field")[1], { p_user_id: "u-1", p_field: "phone", p_new_value: "5559990000", p_was_value: "5551234567", p_reason: "Member asked by phone" });
+  select.props.onChange({ target: { value: "services_other_text" } });
+  assert.match(textOf(app.render(props)), /has not chosen Other there/);
+  assert.equal(button(app.render(props), "Save change"), undefined);
+  select.props.onChange({ target: { value: "photo_url" } });
+  tree = app.render(props);
+  assert.equal(nodes(tree, (node) => node.type === "input").length, 0, "a photo can only be removed, never replaced");
+  assert.ok(button(tree, "Remove photo"));
+});
+
+test("ESG-OPS-001 5.2 / 6.2: migration 0059 limits editable fields, redacts history, refuses stale or disputed changes and cancels through the status only", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000059_admin_profile_edit_cancel_gig.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  const edit = code.slice(code.indexOf("create function public.admin_edit_profile_field(")).split(/\n\$\$;/)[0];
+  assert.match(edit, /require_admin\(\)/);
+  assert.match(edit, /p_field not in \('phone', 'skills_other_text', 'services_other_text', 'photo_url'\)/);
+  assert.doesNotMatch(edit, /username|email/i, "identity fields are not editable here");
+  assert.match(edit, /for update;/);
+  assert.match(edit, /changed by someone else/);
+  assert.match(edit, /A photo can only be removed here/);
+  assert.match(edit, /redact_profile_value\(p_field, v_current\)/);
+  assert.match(code, /before update or delete on public\.admin_profile_edits/);
+  assert.match(code, /'••••••••' \|\| pg_catalog\.right\(p_value, 2\)/, "a phone keeps its last two digits only");
+  assert.match(edit, /insert into public\.notifications/);
+  const cancel = code.slice(code.indexOf("create function public.admin_cancel_gig(")).split(/\n\$\$;/)[0];
+  assert.match(cancel, /require_admin\(\)/);
+  assert.match(cancel, /for update;/);
+  assert.match(cancel, /v_gig\.status::text is distinct from p_was_status/);
+  assert.match(cancel, /from public\.disputes d where d\.gig_id = p_gig_id/);
+  assert.match(cancel, /not in \('saved_non_public', 'active', 'in_progress', 'awaiting_payment'\)/);
+  assert.match(cancel, /update public\.gigs set status = 'cancelled'/);
+  assert.doesNotMatch(cancel, /delete from/, "nothing is deleted");
+  assert.match(cancel, /state = 'rejected' where gig_id = p_gig_id and state = 'pending'/);
+  assert.match(code, /'cancel_gig'\)\)/, "the action list allows the new action");
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
