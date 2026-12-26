@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import HelperSignInPrompt from "@/components/HelperSignInPrompt";
 import OfferedServices, { type OfferedRow } from "@/components/OfferedServices";
 import ProfilePhoto from "@/components/ProfilePhoto";
+import ReportButton from "@/components/ReportButton";
 import { useAuth } from "@/lib/auth-context";
 import { findHelperHref, helperProfileHref, rpcActionError } from "@/lib/journey";
 import { postRequestHref } from "@/lib/helper-request";
@@ -31,7 +32,7 @@ function PublicProfileView({ username }: { username: string }) {
   const [lemonComments, setLemonComments] = useState<{ comment: string; created_at: string }[]>([]);
   // What they offer (OFFER selections only -- the Services I Need Help list is never public).
   const [offered, setOffered] = useState<OfferedRow[]>([]);
-  // ESG-SAFE-001/002: Block only (Report and Call 911 are out of scope).
+  // ESG-SAFE-001/002: Block. Report goes to the ESG safety team (ESG-OPS-001 section 12).
   const [blocking, setBlocking] = useState(false);
   const [blockError, setBlockError] = useState<string | null>(null);
 
@@ -105,10 +106,13 @@ function PublicProfileView({ username }: { username: string }) {
         )}
       </div>
       {user && profile.id !== user.id && (
-        <button type="button" disabled={blocking} onClick={() => void block()}
-          className="text-sm font-medium text-neutral-400 hover:text-red-600 disabled:opacity-60">
-          Block @{profile.username}
-        </button>
+        <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
+          <button type="button" disabled={blocking} onClick={() => void block()}
+            className="text-sm font-medium text-neutral-400 hover:text-red-600 disabled:opacity-60">
+            Block @{profile.username}
+          </button>
+          <ReportButton targetType="user" targetId={profile.id} label={`Report @${profile.username}`} />
+        </div>
       )}
       {blockError && <p role="alert" className="text-sm text-red-600">{blockError}</p>}
 
