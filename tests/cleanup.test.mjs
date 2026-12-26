@@ -7762,7 +7762,7 @@ const accessData = (fields = {}) => ({ needed: 2, admins: [{ id: "a-1", username
 
 test("Admin access review: an administrator approves or declines for themselves; a decline needs a reason; one approval is shown as one of two", async () => {
   const calls = [];
-  const mocks = { "@/components/AdminReasonAction": { default: "reason-action" } };
+  const mocks = { "@/components/AdminReasonAction": { default: "reason-action" }, "@/components/AdminRemoval": { default: "admin-removal" } };
   const app = await component("src/app/admin/admins/page.tsx", "AdminAdmins", { client: adminRpc({ admin_access_requests_list: { data: accessData(), error: null }, admin_decide_access_request: { data: "pending", error: null } }, calls), mocks, globals: { window: { confirm: () => true } } });
   app.render(); await flush();
   const text = textOf(app.render());
@@ -7963,6 +7963,63 @@ test("ESG-OPS-001 5.2 / 6.2: migration 0059 limits editable fields, redacts hist
   assert.doesNotMatch(cancel, /delete from/, "nothing is deleted");
   assert.match(cancel, /state = 'rejected' where gig_id = p_gig_id and state = 'pending'/);
   assert.match(code, /'cancel_gig'\)\)/, "the action list allows the new action");
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
+
+const removalData = (fields = {}) => ({ me: "a-1", requests: [], ...fields });
+const removalAdmins = [{ id: "a-1", username: "Owner" }, { id: "a-2", username: "Partner" }, { id: "a-3", username: "Third" }];
+
+test("Remove an administrator: step down for yourself, ask to remove others, vote on open requests but never one about yourself", async () => {
+  const calls = [];
+  const mocks = { "@/components/AdminReasonAction": { default: "reason-action" } };
+  const request = (fields = {}) => ({ id: "q-1", status: "pending", reason: "Left the company", created_at: "2026-12-20T10:00:00Z", target: { id: "a-3", username: "Third" }, requested_by: "Partner", my_decision: null, decisions: [{ admin: "Partner", decision: "approve", note: null }], ...fields });
+  const app = await component("src/components/AdminRemoval.tsx", "AdminRemoval", { client: adminRpc({ admin_removal_requests_list: { data: removalData({ requests: [request()] }), error: null }, admin_step_down: { data: null, error: null }, admin_request_admin_removal: { data: "q-2", error: null }, admin_decide_removal: { data: "pending", error: null } }, calls), mocks, globals: { window: { confirm: () => true } } });
+  const props = { admins: removalAdmins };
+  app.render(props); await flush();
+  const actions = nodes(app.render(props), (node) => node.type === "reason-action");
+  assert.deepEqual(actions.map((node) => node.props.label), ["Step down as administrator", "Ask to remove @Partner", "Decline"], "no removal button for someone who already has an open request");
+  assert.equal(await actions[0].props.run("Handing over"), null);
+  assert.deepEqual(calls.find(([name]) => name === "admin_step_down")[1], { p_reason: "Handing over" });
+  await actions[1].props.run("Not active any more");
+  assert.deepEqual(calls.find(([name]) => name === "admin_request_admin_removal")[1], { p_target_id: "a-2", p_reason: "Not active any more" });
+  await button(app.render(props), "Approve removal").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "admin_decide_removal")[1], { p_request_id: "q-1", p_approve: true, p_note: null });
+  await nodes(app.render(props), (node) => node.type === "reason-action").at(-1).props.run("Still needed");
+  assert.deepEqual(calls.filter(([name]) => name === "admin_decide_removal")[1][1], { p_request_id: "q-1", p_approve: false, p_note: "Still needed" });
+
+  const aboutMe = await component("src/components/AdminRemoval.tsx", "AdminRemoval", { client: adminRpc({ admin_removal_requests_list: { data: removalData({ requests: [request({ target: { id: "a-1", username: "Owner" } })] }), error: null } }), mocks });
+  aboutMe.render(props); await flush();
+  assert.equal(button(aboutMe.render(props), "Approve removal"), undefined);
+  assert.match(textOf(aboutMe.render(props)), /about you\. You cannot vote/);
+  const voted = await component("src/components/AdminRemoval.tsx", "AdminRemoval", { client: adminRpc({ admin_removal_requests_list: { data: removalData({ requests: [request({ my_decision: "approve" })] }), error: null } }), mocks });
+  voted.render(props); await flush();
+  assert.equal(button(voted.render(props), "Approve removal"), undefined, "no second vote");
+  const refused = await component("src/components/AdminRemoval.tsx", "AdminRemoval", { client: adminRpc({ admin_step_down: { data: null, error: { code: "P0001", message: "You are the last administrator, so you cannot step down. Add another administrator first." } }, admin_removal_requests_list: { data: removalData(), error: null } }), mocks });
+  refused.render(props); await flush();
+  assert.match(await nodes(refused.render(props), (node) => node.type === "reason-action")[0].props.run("Handing over"), /last administrator/);
+});
+
+test("ESG-OPS-001 3.1 / AT-22: migration 0060 protects the last administrator in the database, and removal of another needs every other admin and at least two", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000060_remove_administrator.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  assert.match(code, /create trigger trg_protect_last_admin before delete on public\.esg_admins/);
+  assert.match(code, /count\(\*\) from public\.esg_admins\)\s*<= 1 then\s*raise exception 'The last administrator cannot be removed\.'/);
+  const step = code.slice(code.indexOf("create function public.admin_step_down(")).split(/\n\$\$;/)[0];
+  assert.match(step, /require_admin\(\)/);
+  assert.match(step, /last administrator, so you cannot step down/);
+  assert.match(step, /remove_admin_role\(v_admin, v_admin/, "it only ever removes the caller");
+  const ask = code.slice(code.indexOf("create function public.admin_request_admin_removal(")).split(/\n\$\$;/)[0];
+  assert.match(ask, /p_target_id = v_admin/);
+  assert.match(ask, /where a\.user_id <> p_target_id\) < 2/, "needs two other administrators");
+  const decide = code.slice(code.indexOf("create function public.admin_decide_removal(")).split(/\n\$\$;/)[0];
+  assert.match(decide, /require_admin\(\)/);
+  assert.match(decide, /You cannot decide a request about yourself/);
+  assert.match(decide, /You already decided this request/);
+  assert.match(decide, /v_others >= 2 and v_approvals >= v_others/, "every other administrator, and at least two");
+  assert.match(decide, /for update;/);
+  assert.match(code, /before update or delete on public\.admin_removal_decisions/);
+  assert.equal((code.match(/delete from public\.esg_admins/g) ?? []).length, 1, "a single place removes the role");
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
