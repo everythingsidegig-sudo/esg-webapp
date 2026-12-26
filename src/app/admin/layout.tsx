@@ -11,6 +11,7 @@ const LINKS = [
   { href: "/admin/dashboard", label: "Dashboard" },
   { href: "/admin/users", label: "Users" },
   { href: "/admin/gigs", label: "Gigs" },
+  { href: "/admin/assisted", label: "Assisted" },
   { href: "/admin/safety", label: "Safety" },
   { href: "/admin/notifications", label: "Notices" },
   { href: "/admin/disputes", label: "Disputes" },

@@ -28,6 +28,7 @@ import * as resetPendingLib from "../src/lib/reset-pending.ts";
 import * as analyticsLib from "../src/lib/admin-analytics.ts";
 import * as safetyLib from "../src/lib/safety.ts";
 import * as noticesLib from "../src/lib/notices.ts";
+import * as assistedLib from "../src/lib/assisted.ts";
 import * as adminActionsLib from "../src/lib/admin-actions.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
@@ -128,6 +129,7 @@ async function component(path, name, overrides = {}) {
     "@/components/ProfilePhoto": { default: "profile-photo" },
     "@/components/ReportButton": { default: "report-button" },
     "@/components/AdminUserControls": { default: "admin-user-controls" },
+    "@/components/AssistedDraftNotice": { default: "assisted-draft-notice" },
     "@/components/AdminGigControls": { default: "admin-gig-controls" },
     "@/components/OfferedServices": { default: "offered-services" },
     "@/components/SavedServices": { default: "saved-services" },
@@ -142,6 +144,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/admin-analytics": analyticsLib,
     "@/lib/safety": safetyLib,
     "@/lib/notices": noticesLib,
+    "@/lib/assisted": assistedLib,
     "@/lib/admin-actions": adminActionsLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
@@ -7525,6 +7528,130 @@ test("ESG-OPS-001: migration 0053 enforces restrictions in the database, checks 
   assert.equal((code.match(/and hidden_at is null/g) ?? []).length, 2, "both discovery policies hide hidden gigs");
   assert.doesNotMatch(code, /grant (update|all)[^;]*on public\.(profiles|gigs)/i, "no member write access to the flags");
   assert.match(code, /'suspended', \(select pg_catalog\.count/);
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
+
+// ===========================================================================
+// ESG-OPS-001 section 9: admin-assisted posting
+// ===========================================================================
+const goodDraft = { serviceType: "Cleaning", title: "Clean my flat", description: "Two rooms", amount: "80", priceType: "fixed", scheduledAt: "", location: "Edmonton", methods: ["cash"] };
+
+test("Assisted lib: a draft needs a service, a short description, a real price and an area; labels cover every state", () => {
+  assert.equal(assistedLib.draftProblem(goodDraft), null);
+  assert.match(assistedLib.draftProblem({ ...goodDraft, serviceType: "" }), /Choose a service/);
+  assert.match(assistedLib.draftProblem({ ...goodDraft, description: "x".repeat(101) }), /1-100/);
+  assert.match(assistedLib.draftProblem({ ...goodDraft, amount: "0" }), /positive amount/);
+  assert.match(assistedLib.draftProblem({ ...goodDraft, amount: "10.505" }), /two decimal/);
+  assert.equal(assistedLib.draftProblem({ ...goodDraft, amount: "10.50" }), null);
+  assert.match(assistedLib.draftProblem({ ...goodDraft, location: " " }), /general area/);
+  assert.match(assistedLib.draftProblem({ ...goodDraft, scheduledAt: "2001-01-01T10:00" }), /future/);
+  for (const state of ["pending", "authorized", "rejected", "expired", "published"]) assert.notEqual(assistedLib.stateLabel(state), state);
+  assert.equal(assistedLib.methodLabel("poster_in_app"), "Approved by the member in the app");
+  assert.equal(assistedLib.localToIso(""), null);
+});
+
+test("Assisted new: the member is picked, the request id stays the same for a retry, and success opens the draft", async () => {
+  const calls = [], pushed = [];
+  const client = adminRpc({ admin_create_assisted_draft: { data: "g-9", error: null } }, calls);
+  const mocks = { "@/components/AssistedDraftForm": { default: "draft-form" }, "next/navigation": { useRouter: () => ({ push: (url) => pushed.push(url) }), useSearchParams: () => new URLSearchParams("poster=u-7&name=Alice") } };
+  const app = await component("src/app/admin/assisted/new/page.tsx", "NewAssistedDraft", { client, mocks });
+  app.render(); await flush();
+  assert.match(textOf(app.render()), /For @Alice/);
+  const form = () => nodes(app.render(), (node) => node.type === "draft-form")[0];
+  assert.equal(await form().props.onSubmit({ ...goodDraft, amount: "80.5" }, "Phoned from her own number"), null);
+  assert.equal(await form().props.onSubmit({ ...goodDraft }, "Phoned from her own number"), null);
+  const sent = calls.filter(([name]) => name === "admin_create_assisted_draft");
+  assert.equal(sent[0][1].p_poster_id, "u-7");
+  assert.equal(sent[0][1].p_amount, 80.5);
+  assert.equal(sent[0][1].p_scheduled_at, null);
+  assert.equal(sent[0][1].p_verification, "Phoned from her own number");
+  assert.equal(sent[0][1].p_request_id, sent[1][1].p_request_id, "a retry reuses the request id, so it cannot make two drafts");
+  assert.deepEqual(pushed, ["/admin/assisted/g-9", "/admin/assisted/g-9"]);
+});
+
+const assistedDetail = (fields = {}) => ({ gig_id: "g-1", status: "draft", service_type: "Cleaning", title: "Clean my flat", description: "Two rooms", amount: 80, price_type: "fixed",
+  scheduled_at: "2027-01-10T10:00:00Z", location_text: "Edmonton", payment_methods: ["cash"], poster: { id: "u-1", username: "Alice" }, state: "pending", version: 2,
+  pending_since: "2026-12-20T10:00:00Z", expires_at: "2027-01-19T10:00:00Z", authorization_method: null, authorization_reference: null, authorized_at: null, authorized_version: null,
+  published_at: null, created_by: "Owner", published_by_admin: null, poster_restricted: false, events: [{ event: "created", version: 1, note: "Verified by phone", actor: "Owner", created_at: "2026-12-20T10:00:00Z" }], ...fields });
+
+test("Assisted draft page: approval is recorded against the version shown, posting appears only once that version is approved, a revision names the version it replaces", async () => {
+  const calls = [];
+  const mocks = { "@/components/AssistedDraftForm": { default: "draft-form" } };
+  const open = async (detail) => {
+    const app = await component("src/app/admin/assisted/[id]/page.tsx", "AdminAssistedDraft", { client: adminRpc({ admin_assisted_draft: { data: detail, error: null }, admin_record_authorization: { data: null, error: null }, admin_update_assisted_draft: { data: 3, error: null }, admin_publish_assisted_draft: { data: null, error: null } }, calls), mocks, globals: { window: { confirm: () => true } } });
+    app.render({ id: "g-1" }); await flush();
+    return app;
+  };
+  const app = await open(assistedDetail());
+  const props = { id: "g-1" };
+  let text = textOf(app.render(props));
+  assert.match(text, /Waiting for the member · version 2/);
+  assert.match(text, /Verified by phone/);
+  assert.equal(button(app.render(props), "Post for the member"), undefined, "not approved, so there is nothing to post");
+  await button(app.render(props), "Record approval").props.onClick(); await flush();
+  assert.equal(calls.some(([name]) => name === "admin_record_authorization"), true, "the server refuses an incomplete approval; the screen just sends what was entered");
+  assert.deepEqual(calls.find(([name]) => name === "admin_record_authorization")[1], { p_gig_id: "g-1", p_expected_version: 2, p_method: "", p_reference: "", p_verified: false });
+
+  await button(app.render(props), "Revise the draft").props.onClick();
+  const form = nodes(app.render(props), (node) => node.type === "draft-form")[0];
+  assert.equal(form.props.initial.amount, "80");
+  assert.equal(await form.props.onSubmit({ ...goodDraft, title: "Clean my flat today" }, "Poster asked for today"), null);
+  assert.equal(calls.find(([name]) => name === "admin_update_assisted_draft")[1].p_expected_version, 2);
+
+  const ready = await open(assistedDetail({ state: "authorized", authorization_method: "phone", authorization_reference: "Ticket 55", authorized_version: 2 }));
+  assert.match(textOf(ready.render(props)), /Approval: Phone call · Ticket 55 · version 2/);
+  await button(ready.render(props), "Post for the member").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "admin_publish_assisted_draft")[1], { p_gig_id: "g-1", p_expected_version: 2 });
+
+  const restricted = await open(assistedDetail({ state: "authorized", poster_restricted: true, authorization_method: "phone", authorized_version: 2 }));
+  assert.match(textOf(restricted.render(props)), /cannot be posted/);
+  const done = await open(assistedDetail({ state: "expired" }));
+  assert.equal(button(done.render(props), "Revise the draft"), undefined, "an expired draft stays expired");
+  assert.equal(button(done.render(props), "Record approval"), undefined);
+});
+
+test("Assisted notice for the member: approval and sending back both carry the version they read; nothing shows for an ordinary gig", async () => {
+  const calls = [];
+  const make = async (info) => component("src/components/AssistedDraftNotice.tsx", "AssistedDraftNotice", { client: adminRpc({ my_assisted_draft: { data: info, error: null }, authorize_assisted_publish: { data: null, error: null }, reject_assisted_draft: { data: null, error: null } }, calls) });
+  const none = await make(null);
+  none.render({ gigId: "g-1" }); await flush();
+  assert.equal(none.render({ gigId: "g-1" }), null);
+  const app = await make({ state: "pending", version: 3, expires_at: "2027-01-19T10:00:00Z" });
+  const props = { gigId: "g-1" };
+  app.render(props); await flush();
+  assert.match(textOf(app.render(props)), /Nothing is posted until you decide/);
+  await button(app.render(props), "Approve, and let ESG post it").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "authorize_assisted_publish")[1], { p_gig_id: "g-1", p_version: 3 });
+  await button(app.render(props), "Send back for changes").props.onClick();
+  nodes(app.render(props), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "  Wrong day  " } });
+  await button(app.render(props), "Send it back").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "reject_assisted_draft")[1], { p_gig_id: "g-1", p_version: 3, p_comment: "Wrong day" });
+});
+
+test("ESG-OPS-001: migration 0054 gates publishing on the approved version, never lets a restricted member's draft be posted, and expires from the clock", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000054_assisted_posting.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  for (const name of ["admin_create_assisted_draft", "admin_update_assisted_draft", "admin_record_authorization", "admin_publish_assisted_draft", "admin_assisted_drafts", "admin_assisted_draft"]) {
+    const body = code.slice(code.indexOf(`create function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.match(body, /require_admin\(\)/, name);
+  }
+  const publish = code.slice(code.indexOf("create function public.admin_publish_assisted_draft(")).split(/\n\$\$;/)[0];
+  assert.match(publish, /v_d\.authorized_version is distinct from v_d\.version/, "approval must be for the current version");
+  assert.match(publish, /expired/);
+  assert.match(publish, /posting_restricted_at is not null/);
+  assert.match(publish, /suspended_at is not null/);
+  assert.match(publish, /c\.enabled/, "the service must still be available");
+  assert.match(publish, /scheduled_at <= pg_catalog\.now\(\)/);
+  const update = code.slice(code.indexOf("create function public.admin_update_assisted_draft(")).split(/\n\$\$;/)[0];
+  assert.match(update, /version = version \+ 1/);
+  assert.match(update, /authorized_version = null/, "a new version withdraws earlier approval");
+  assert.match(code, /interval '7 days'/);
+  assert.match(code, /interval '30 days'/);
+  assert.match(code, /reminder_sent_at is null/, "one reminder only");
+  assert.match(code, /create trigger trg_enforce_assisted_publish before update of status on public\.gigs/);
+  assert.match(code, /enable row level security/);
+  assert.match(code, /before update or delete on public\.assisted_draft_events/);
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });

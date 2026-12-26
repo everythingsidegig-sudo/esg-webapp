@@ -78,6 +78,7 @@ function AdminUser({ id }: { id: string }) {
       <h1 className="text-2xl font-extrabold">@{detail.username}{detail.is_admin && <span className="ml-2 rounded-full bg-brand-100 px-2 py-0.5 text-xs font-medium text-brand-800">Admin</span>}</h1>
       <p className="text-xs text-neutral-500">Opening this page was recorded in the audit log. User ID {detail.id}</p>
       <Link href={`/admin/notifications?audience=user&id=${detail.id}`} className="touch-link text-sm font-medium text-brand-700">Send a notice</Link>
+      <Link href={`/admin/assisted/new?poster=${detail.id}&name=${encodeURIComponent(detail.username)}`} className="touch-link text-sm font-medium text-brand-700">Prepare a draft gig for this member</Link>
       <AdminUserControls userId={detail.id} />
       <dl className="rounded-2xl border border-neutral-200 bg-white p-4">
         {row("Email", detail.email)}

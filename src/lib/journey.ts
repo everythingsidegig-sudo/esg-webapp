@@ -10,8 +10,8 @@ export function safeNext(value: string | null | undefined): string {
     if (!/^\/(?:post(?:\/find-helpers)?|browse|location|my-gigs|profile|need-help|messages|find-helper|services)?$/.test(url.pathname)
         && !/^\/gigs\/[0-9a-f-]{36}$/i.test(url.pathname)
         && !/^\/profile\/[A-Za-z0-9_]+$/.test(url.pathname)
-        && !/^\/admin(?:\/(?:dashboard|users|gigs|safety|notifications|disputes|catalog-exceptions|audit))?$/.test(url.pathname)
-        && !/^\/admin\/(?:users|gigs|safety)\/[0-9a-f-]{36}$/i.test(url.pathname)) return "/";
+        && !/^\/admin(?:\/(?:dashboard|users|gigs|safety|notifications|assisted|disputes|catalog-exceptions|audit))?$/.test(url.pathname)
+        && !/^\/admin\/(?:users|gigs|safety|assisted)\/[0-9a-f-]{36}$/i.test(url.pathname)) return "/";
     return url.pathname + url.search + url.hash;
   } catch { return "/"; }
 }
