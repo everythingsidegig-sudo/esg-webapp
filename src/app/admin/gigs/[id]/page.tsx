@@ -11,7 +11,7 @@ import { paymentMethodLabel, paymentMethodsLabel } from "@/lib/payment-methods";
 import type { GigStatus } from "@/lib/database.types";
 
 type Detail = {
-  id: string; title: string; description: string; service_type: string; status: GigStatus; amount: number; agreed_amount: number | null;
+  id: string; gig_reference: string | null; title: string; description: string; service_type: string; status: GigStatus; amount: number; agreed_amount: number | null;
   price_type: string; payment_methods: string[]; agreed_payment_method: string | null; scheduled_at: string | null; location_text: string | null;
   created_at: string; poster: { id: string; username: string }; helper: { id: string; username: string } | null; requested_helper_id: string | null;
   claims: { id: string; provider_id: string; username: string; state: string; offer_amount: number; payment_method: string | null; created_at: string }[];
@@ -40,7 +40,7 @@ function AdminGig({ id }: { id: string }) {
     <div className="space-y-5">
       <Link href="/admin/gigs" className="touch-link text-sm font-medium text-brand-700">← Gigs</Link>
       <div className="flex items-start justify-between gap-2"><h1 className="text-2xl font-extrabold">{detail.title}</h1><StatusBadge status={detail.status} /></div>
-      <p className="text-xs text-neutral-500">Opening this page was recorded in the audit log. Gig ID {detail.id}</p>
+      <p className="text-xs text-neutral-500">Opening this page was recorded in the audit log. {detail.gig_reference ? `${detail.gig_reference} · ` : ""}Gig ID {detail.id}</p>
       <Link href={`/admin/notifications?audience=gig&id=${detail.id}`} className="touch-link text-sm font-medium text-brand-700">Send a notice to the people on this gig</Link>
       <AdminGigControls gigId={detail.id} />
       <section className="space-y-1 rounded-2xl border border-neutral-200 bg-white p-4 text-sm">

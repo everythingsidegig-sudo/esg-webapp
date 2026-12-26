@@ -3,11 +3,11 @@
 import type { GigStatus } from "./database.types.ts";
 
 export type AdminUserRow = {
-  id: string; username: string; email: string | null; created_at: string; onboarding_completed_at: string | null;
+  id: string; user_reference?: string | null; username: string; email: string | null; created_at: string; onboarding_completed_at: string | null;
   gigs_posted: number; gigs_helped: number; total_count: number;
 };
 export type AdminGigRow = {
-  id: string; title: string; service_type: string; status: GigStatus; amount: number; agreed_amount: number | null; created_at: string;
+  id: string; gig_reference?: string | null; title: string; service_type: string; status: GigStatus; amount: number; agreed_amount: number | null; created_at: string;
   poster_id: string; poster_username: string | null; helper_id: string | null; helper_username: string | null; total_count: number;
 };
 export type GigRole = "poster" | "helper" | "claimant" | "requested_helper";

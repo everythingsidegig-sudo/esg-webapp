@@ -40,7 +40,7 @@ export default function AdminGigs() {
       <h1 className="text-2xl font-extrabold">Gigs</h1>
       <form onSubmit={(event) => { event.preventDefault(); void run({ text: text.trim(), status, service }, 0); }} className="grid gap-2 sm:grid-cols-[1fr_auto_auto_auto]">
         <label className="sr-only" htmlFor="gig-search">Search gigs</label>
-        <input id="gig-search" value={text} onChange={(event) => setText(event.target.value)} maxLength={200} placeholder="Gig ID or title" className={field} />
+        <input id="gig-search" value={text} onChange={(event) => setText(event.target.value)} maxLength={200} placeholder="ESG-GIG number, ID or title" className={field} />
         <label className="sr-only" htmlFor="gig-status">Status</label>
         <select id="gig-status" value={status} onChange={(event) => setStatus(event.target.value)} className={field}>
           <option value="">Any status</option>
@@ -61,6 +61,7 @@ export default function AdminGigs() {
               <li key={row.id}>
                 <Link href={`/admin/gigs/${row.id}`} className="block rounded-2xl border border-neutral-200 bg-white p-3 shadow-sm hover:border-brand-300">
                   <span className="flex items-start justify-between gap-2"><span className="font-semibold">{row.title}</span><StatusBadge status={row.status} /></span>
+                  {row.gig_reference && <span className="block text-xs text-neutral-500">{row.gig_reference}</span>}
                   <span className="block text-sm text-neutral-600">{row.service_type} · {formatMoney(row.agreed_amount ?? row.amount)}</span>
                   <span className="block text-xs text-neutral-500">Posted by @{row.poster_username ?? "?"}{row.helper_username ? ` · helper @${row.helper_username}` : ""} · {new Date(row.created_at).toLocaleDateString()}</span>
                 </Link>

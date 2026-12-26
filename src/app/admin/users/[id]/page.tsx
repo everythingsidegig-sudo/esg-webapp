@@ -10,7 +10,7 @@ import { formatMoney } from "@/lib/money";
 import { adminError, isUuid, roleLines, type AdminUserRow, type UserGigRow } from "@/lib/admin";
 
 type Detail = {
-  id: string; username: string; email: string | null; email_confirmed_at: string | null; last_sign_in_at: string | null; phone: string | null;
+  id: string; user_reference: string | null; username: string; email: string | null; email_confirmed_at: string | null; last_sign_in_at: string | null; phone: string | null;
   created_at: string; onboarding_completed_at: string | null; terms_accepted_at: string | null; public_location_text: string | null;
   private_location_text: string | null; wom_count: number; lemon_count: number; money_made: number; is_admin: boolean;
   gigs_posted: number; gigs_helped: number; claims: number; requests_received: number;
@@ -76,7 +76,7 @@ function AdminUser({ id }: { id: string }) {
     <div className="space-y-5">
       <Link href="/admin/users" className="touch-link text-sm font-medium text-brand-700">← Users</Link>
       <h1 className="text-2xl font-extrabold">@{detail.username}{detail.is_admin && <span className="ml-2 rounded-full bg-brand-100 px-2 py-0.5 text-xs font-medium text-brand-800">Admin</span>}</h1>
-      <p className="text-xs text-neutral-500">Opening this page was recorded in the audit log. User ID {detail.id}</p>
+      <p className="text-xs text-neutral-500">Opening this page was recorded in the audit log. {detail.user_reference ? `${detail.user_reference} · ` : ""}User ID {detail.id}</p>
       <Link href={`/admin/notifications?audience=user&id=${detail.id}`} className="touch-link text-sm font-medium text-brand-700">Send a notice</Link>
       <Link href={`/admin/assisted/new?poster=${detail.id}&name=${encodeURIComponent(detail.username)}`} className="touch-link text-sm font-medium text-brand-700">Prepare a draft gig for this member</Link>
       <AdminUserControls userId={detail.id} />
@@ -100,7 +100,7 @@ function AdminUser({ id }: { id: string }) {
         <form onSubmit={(event) => { event.preventDefault(); void findOther(); }} className="flex gap-2">
           <label className="sr-only" htmlFor="other-user">Second user</label>
           <input id="other-user" value={otherText} onChange={(event) => setOtherText(event.target.value)} maxLength={200}
-            placeholder="Add a second user: username, email or ID" className="min-h-11 flex-1 rounded-xl border border-neutral-300 px-3" />
+            placeholder="Add a second user: username, email, ESG-USR number or ID" className="min-h-11 flex-1 rounded-xl border border-neutral-300 px-3" />
           <button type="submit" disabled={busy || otherText.trim().length < 2} className="min-h-11 rounded-xl border border-brand-600 bg-white px-4 font-medium text-brand-700 disabled:opacity-60">Find</button>
         </form>
         {choices.length > 0 && (
