@@ -4,6 +4,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { signedInWithEmail } from "@/lib/auth-code";
 import { useAuth } from "@/lib/auth-context";
 import { friendlyError } from "@/lib/journey";
 
@@ -84,14 +85,17 @@ function SignUpInner() {
     setError(null); setNotice(null);
     if (!/^[0-9]{6,10}$/.test(token)) { setError("Enter the code from the email, digits only."); return; }
     pending.current = true; setSubmitting(true);
+    let moving = false;
     try {
       const { error: verifyError } = await supabase.auth.verifyOtp({ email: email.trim(), token, type: "email" });
-      if (verifyError) throw verifyError;
+      // A code works once: if an earlier send of it already signed this person in, carry on rather than call it expired.
+      if (verifyError && !(await signedInWithEmail(supabase, email))) throw verifyError;
+      moving = true;
       router.replace("/auth/register");
     } catch (error) {
       setError(friendlyError(error, "That code didn't work. Check it, or resend a new one."));
     } finally {
-      pending.current = false; setSubmitting(false);
+      if (!moving) { pending.current = false; setSubmitting(false); }
     }
   }
 
