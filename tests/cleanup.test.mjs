@@ -25,6 +25,7 @@ import * as paymentMethodsLib from "../src/lib/payment-methods.ts";
 import * as adminLib from "../src/lib/admin.ts";
 import * as authCodeLib from "../src/lib/auth-code.ts";
 import * as analyticsLib from "../src/lib/admin-analytics.ts";
+import * as safetyLib from "../src/lib/safety.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
 // location.ts has extension-less relative imports (./journey, ./geocoding) that
@@ -122,6 +123,7 @@ async function component(path, name, overrides = {}) {
     "@/components/StatusBadge": { default: "badge" },
     "@/components/TagChip": { default: "tag-chip" },
     "@/components/ProfilePhoto": { default: "profile-photo" },
+    "@/components/ReportButton": { default: "report-button" },
     "@/components/OfferedServices": { default: "offered-services" },
     "@/components/SavedServices": { default: "saved-services" },
     "@/components/SettleDisputeButton": { default: "settle-dispute-button" },
@@ -132,6 +134,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/admin": adminLib,
     "@/lib/auth-code": authCodeLib,
     "@/lib/admin-analytics": analyticsLib,
+    "@/lib/safety": safetyLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
     "@/components/PaymentMethodChoice": { default: "payment-method-choice" },
@@ -7156,4 +7159,138 @@ test("Admin dashboard: changing market or measure asks again; a failed load show
   broken.render(); await flush();
   assert.match(textOf(nodes(broken.render(), (node) => node.props.role === "alert")[0]), /don't have access/);
   assert.doesNotMatch(textOf(broken.render()), /Registered/);
+});
+
+// ===========================================================================
+// ESG-OPS-001 section 12: safety reports
+// ===========================================================================
+test("Safety lib: a reason is required, 'something else' needs a few words, closing needs an outcome and a reason", () => {
+  assert.equal(safetyLib.reportProblem("", ""), "Choose a reason.");
+  assert.equal(safetyLib.reportProblem("harassment", ""), null, "details are optional for a named reason");
+  assert.match(safetyLib.reportProblem("other", "abc"), /little about what happened/);
+  assert.match(safetyLib.reportProblem("harassment", "x".repeat(1001)), /1000 characters/);
+  assert.equal(safetyLib.closeProblem("", "because"), "Choose an outcome.");
+  assert.match(safetyLib.closeProblem("no_action", "  ok "), /reason for closing/);
+  assert.equal(safetyLib.closeProblem("unfounded", "Nothing found in the chat"), null);
+  assert.equal(safetyLib.outcomeLabel("action_taken"), "Action taken (recorded)");
+});
+
+test("Report: sends the reason and details for the person or gig, thanks the reporter, and never sends twice; a refusal shows why", async () => {
+  const calls = [];
+  async function open(result) {
+    const client = adminRpc({ submit_safety_report: result }, calls);
+    const app = await component("src/components/ReportButton.tsx", "ReportButton", { client });
+    const props = { targetType: "user", targetId: "u-2", label: "Report @Bob" };
+    app.render(props);
+    await button(app.render(props), "Report @Bob").props.onClick();
+    return { app, props };
+  }
+  const { app, props } = await open({ data: "r-1", error: null });
+  const form = () => nodes(app.render(props), (node) => node.type === "form")[0];
+  await form().props.onSubmit({ preventDefault() {} });
+  assert.match(textOf(app.render(props)), /Choose a reason/);
+  assert.equal(calls.length, 0, "nothing is sent without a reason");
+  radioLabel(app.render(props), "Something else").props.onChange();
+  nodes(app.render(props), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "no" } });
+  await form().props.onSubmit({ preventDefault() {} });
+  assert.match(textOf(app.render(props)), /little about what happened/);
+  radioLabel(app.render(props), "Harassment or abuse").props.onChange();
+  nodes(app.render(props), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "  Kept messaging me  " } });
+  await Promise.all([form().props.onSubmit({ preventDefault() {} }), form().props.onSubmit({ preventDefault() {} })]); await flush();
+  assert.deepEqual(calls, [["submit_safety_report", { p_target_type: "user", p_target_id: "u-2", p_reason: "harassment", p_details: "Kept messaging me" }]]);
+  assert.match(textOf(app.render(props)), /Thank you\. Your report was sent/);
+  assert.equal(button(app.render(props), "Report @Bob"), undefined, "the form is gone once it is sent");
+
+  calls.length = 0;
+  const refused = await open({ data: null, error: { code: "P0001", message: "You have already reported this. We are looking into it." } });
+  radioLabel(refused.app.render(refused.props), "Fraud or scam").props.onChange();
+  await nodes(refused.app.render(refused.props), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} }); await flush();
+  assert.match(textOf(nodes(refused.app.render(refused.props), (node) => node.props.role === "alert")[0]), /already reported this/);
+});
+
+const reportRow = (fields = {}) => ({ id: "r-1", target_type: "user", reason: "harassment", priority: "high", status: "open", outcome: null,
+  created_at: "2026-12-20T10:00:00Z", updated_at: "2026-12-20T10:00:00Z", reporter_username: "Alice", target_label: "@Bob", total_count: 1, open_count: 3, ...fields });
+
+test("Admin safety queue: filters ask the server, the open count is shown, a failed load says so", async () => {
+  const calls = [];
+  const client = adminRpc({ admin_safety_reports: { data: [reportRow()], error: null } }, calls);
+  const app = await component("src/app/admin/safety/page.tsx", "AdminSafety", { client, mocks: { "@/components/AdminPager": { default: "pager" } } });
+  app.render(); await flush();
+  assert.deepEqual(calls[0], ["admin_safety_reports", { p_status: null, p_priority: null, p_type: null, p_limit: 25, p_offset: 0 }]);
+  let text = textOf(app.render());
+  assert.match(text, /3 not yet closed/);
+  assert.match(text, /Member: @Bob/);
+  assert.match(text, /Harassment or abuse/);
+  nodes(app.render(), (node) => node.type === "select" && textOf(node).includes("In review"))[0].props.onChange({ target: { value: "in_review" } });
+  app.render(); await flush();
+  assert.equal(calls.at(-1)[1].p_status, "in_review");
+  const broken = await component("src/app/admin/safety/page.tsx", "AdminSafety", { client: adminRpc({ admin_safety_reports: { data: null, error: { code: "500" } } }), mocks: { "@/components/AdminPager": { default: "pager" } } });
+  broken.render(); await flush();
+  assert.match(textOf(nodes(broken.render(), (node) => node.props.role === "alert")[0]), /Couldn't load/);
+});
+
+const reportDetail = (fields = {}) => ({ id: "r-1", target_type: "gig", reason: "fraud_scam", details: "Asked to pay first", priority: "normal", status: "open", outcome: null,
+  created_at: "2026-12-20T10:00:00Z", updated_at: "2026-12-20T10:00:00Z", closed_at: null, closed_by: null, snapshot: { title: "Fix sink" },
+  reporter: { id: "u-1", username: "Alice" }, target_user: null, target_gig: { id: "g-1", title: "Fix sink", status: "active" },
+  events: [{ id: 1, event: "submitted", note: null, actor: "Alice", created_at: "2026-12-20T10:00:00Z" }], ...fields });
+
+test("Admin safety report: saves with the copy it was read from, needs a reason to close and to read messages, and a closed report has no controls", async () => {
+  const calls = [];
+  const client = adminRpc({
+    admin_safety_report: { data: reportDetail(), error: null },
+    admin_safety_update: { data: "2026-12-20T11:00:00Z", error: null },
+    admin_safety_close: { data: null, error: null },
+    admin_safety_evidence: { data: [{ id: "m-1", sender_username: "Bob", body: "pay me first", created_at: "2026-12-19T10:00:00Z" }], error: null },
+  }, calls);
+  const app = await component("src/app/admin/safety/[id]/page.tsx", "AdminSafetyReport", { client, globals: { window: { confirm: () => true } } });
+  const props = { id: "r-1" };
+  app.render(props); await flush();
+  assert.match(textOf(app.render(props)), /recorded in the audit log/);
+  assert.match(textOf(app.render(props)), /Asked to pay first/);
+
+  nodes(app.render(props), (node) => node.type === "select" && textOf(node).includes("Urgent"))[0].props.onChange({ target: { value: "urgent" } });
+  await button(app.render(props), "Start review").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "admin_safety_update"), ["admin_safety_update",
+    { p_id: "r-1", p_expected_updated_at: "2026-12-20T10:00:00Z", p_priority: "urgent", p_status: "in_review", p_note: null }]);
+  app.render(props); await flush(); // the reload that follows a save settles first
+
+  await button(app.render(props), "Close report").props.onClick();
+  assert.match(textOf(app.render(props)), /Choose an outcome/);
+  assert.equal(calls.some(([name]) => name === "admin_safety_close"), false);
+
+  await button(app.render(props), "Show messages").props.onClick();
+  assert.match(textOf(app.render(props)), /Write why you need to read these messages/);
+  assert.equal(calls.some(([name]) => name === "admin_safety_evidence"), false, "no purpose, no messages");
+  nodes(app.render(props), (node) => node.type === "textarea" && node.props.id === "purpose")[0].props.onChange({ target: { value: "Checking the payment claim" } });
+  await button(app.render(props), "Show messages").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "admin_safety_evidence"), ["admin_safety_evidence", { p_id: "r-1", p_purpose: "Checking the payment claim" }]);
+  assert.match(textOf(app.render(props)), /pay me first/);
+
+  const done = await component("src/app/admin/safety/[id]/page.tsx", "AdminSafetyReport", { client: adminRpc({ admin_safety_report: { data: reportDetail({ status: "closed", outcome: "no_action", closed_by: "Carl" }), error: null } }) });
+  done.render(props); await flush();
+  assert.equal(button(done.render(props), "Close report"), undefined);
+  assert.equal(button(done.render(props), "Save"), undefined);
+  assert.match(textOf(done.render(props)), /No action needed by @Carl/);
+});
+
+test("ESG-OPS-001: migration 0051 limits safety reports to the right people, keeps the trail append-only, and logs evidence access", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000051_safety_reports.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  for (const name of ["admin_safety_reports", "admin_safety_report", "admin_safety_update", "admin_safety_close", "admin_safety_evidence"]) {
+    const body = code.slice(code.indexOf(`create function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.match(body, /require_admin\(\)/, name);
+    assert.match(body, /security definer/i, name);
+  }
+  const submit = code.slice(code.indexOf("create function public.submit_safety_report(")).split(/\n\$\$;/)[0];
+  assert.match(submit, /auth\.uid\(\)/);
+  assert.match(submit, /You cannot report yourself/);
+  assert.match(code, /alter table public\.safety_reports enable row level security/);
+  assert.match(code, /revoke all on public\.safety_reports, public\.safety_report_events from anon, authenticated/);
+  assert.match(code, /before update or delete on public\.safety_report_events/);
+  assert.match(code, /before truncate on public\.safety_report_events/);
+  const evidence = code.slice(code.indexOf("create function public.admin_safety_evidence(")).split(/\n\$\$;/)[0];
+  assert.ok(evidence.indexOf("admin_log(") < evidence.indexOf("return query"), "access is logged before any message is returned");
+  assert.match(code, /for update;[\s\S]*updated_at is distinct from p_expected_updated_at/, "stale copies are refused");
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });

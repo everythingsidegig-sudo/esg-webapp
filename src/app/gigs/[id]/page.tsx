@@ -15,6 +15,7 @@ import StatusBadge from "@/components/StatusBadge";
 import GigProgress from "@/components/GigProgress";
 import ChatPanel from "@/components/ChatPanel";
 import ProofPhotos from "@/components/ProofPhotos";
+import ReportButton from "@/components/ReportButton";
 import { canAddProofPhotos } from "@/lib/proof-photos";
 import TagChip from "@/components/TagChip";
 import { gigTagNames } from "@/lib/tags";
@@ -898,6 +899,9 @@ function GigDetails({ id }: { id: string }) {
         </section>
       )}
 
+      {user && !isPoster && gig.status !== "draft" && gig.status !== "saved_non_public" && (
+        <div className="pt-2"><ReportButton targetType="gig" targetId={gig.id} label="Report this gig" /></div>
+      )}
     </div>
   );
 }

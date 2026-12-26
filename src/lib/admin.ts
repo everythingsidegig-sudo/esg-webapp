@@ -43,7 +43,7 @@ export function adminError(error: unknown): string {
   const value = error as { code?: string; message?: string } | null;
   if (value?.code === "42501") return "You don't have access to the admin area.";
   if (value?.code === "P0002") return "That record wasn't found.";
-  if (value?.code === "22023" && typeof value.message === "string" && value.message) return value.message;
+  if ((value?.code === "22023" || value?.code === "P0001") && typeof value.message === "string" && value.message) return value.message;
   return "Couldn't load that. Check your connection and try again.";
 }
 
