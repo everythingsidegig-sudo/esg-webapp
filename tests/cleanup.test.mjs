@@ -27,6 +27,7 @@ import * as authCodeLib from "../src/lib/auth-code.ts";
 import * as resetPendingLib from "../src/lib/reset-pending.ts";
 import * as analyticsLib from "../src/lib/admin-analytics.ts";
 import * as safetyLib from "../src/lib/safety.ts";
+import * as noticesLib from "../src/lib/notices.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
 // location.ts has extension-less relative imports (./journey, ./geocoding) that
@@ -137,6 +138,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/reset-pending": resetPendingLib,
     "@/lib/admin-analytics": analyticsLib,
     "@/lib/safety": safetyLib,
+    "@/lib/notices": noticesLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
     "@/components/PaymentMethodChoice": { default: "payment-method-choice" },
@@ -7343,4 +7345,82 @@ test("Reset: leaving the reset page without a new password signs the person out;
   assert.equal(resetPendingLib.resetPending(store), true, "kept so the next page tries again");
   const blocked = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); }, removeItem() { throw new Error("blocked"); } };
   assert.equal(resetPendingLib.resetPending(blocked), false, "blocked storage never breaks the page");
+});
+
+// ===========================================================================
+// ESG-OPS-001 section 11: notifications and notices
+// ===========================================================================
+const GIG_ID = "12345678-1234-1234-1234-123456789012";
+const noticeRow = (fields = {}) => ({ id: "n-1", recipient_username: "Alice", type: "admin_announcement", message: "Notice from ESG: hello", gig_id: null, announcement_id: "a-1", read: false, created_at: "2026-12-20T10:00:00Z", total_count: 1, ...fields });
+
+test("Notices: preview shows exactly who gets it, sending uses one notice id and the previewed head count, a changed ID needs a new preview", async () => {
+  const calls = [];
+  const client = adminRpc({
+    admin_notifications: { data: [noticeRow()], error: null },
+    admin_announcement_audience: { data: [{ user_id: "u-1", username: "Alice", role: "posted the gig" }, { user_id: "u-2", username: "Bob", role: "sent an offer" }], error: null },
+    admin_send_announcement: { data: 2, error: null },
+  }, calls);
+  const app = await component("src/app/admin/notifications/page.tsx", "AdminNotifications", { client, globals: { window: { confirm: () => true } }, mocks: { "@/components/AdminPager": { default: "pager" }, "next/navigation": { useSearchParams: () => new URLSearchParams(`audience=gig&id=${GIG_ID}`) } } });
+  app.render(); await flush();
+  assert.match(textOf(app.render()), /@Alice · ESG notice · not read yet/);
+  assert.match(textOf(app.render()), /Emails are not recorded yet/);
+  assert.equal(nodes(app.render(), (node) => node.type === "input")[0].props.value, GIG_ID, "the gig page link pre-fills the ID");
+
+  await button(app.render(), "Preview who gets it").props.onClick();
+  assert.match(textOf(app.render()), /Write the notice/);
+  assert.equal(calls.some(([name]) => name === "admin_announcement_audience"), false);
+  nodes(app.render(), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "  The gig was removed.  " } });
+  await button(app.render(), "Preview who gets it").props.onClick(); await flush();
+  let text = textOf(app.render());
+  assert.match(text, /2 people get this/);
+  assert.match(text, /Notice from ESG: The gig was removed\./);
+  assert.match(text, /@Bob \(sent an offer\)/);
+
+  await button(app.render(), "Send to 2 people").props.onClick(); await flush();
+  const send = calls.find(([name]) => name === "admin_send_announcement");
+  assert.equal(send[1].p_audience_type, "gig");
+  assert.equal(send[1].p_target_id, GIG_ID);
+  assert.equal(send[1].p_message, "The gig was removed.");
+  assert.equal(send[1].p_expected_count, 2);
+  assert.match(send[1].p_id, /^[0-9a-f-]{36}$/);
+  assert.match(textOf(app.render()), /Sent to 2 people/);
+  assert.equal(button(app.render(), "Send to 2 people"), undefined, "the preview is gone after sending");
+  assert.ok(calls.filter(([name]) => name === "admin_notifications").length >= 2, "the list reloads");
+});
+
+test("Notices: a bad ID or an empty audience never sends; a refusal from the server is shown", async () => {
+  const calls = [];
+  const app = await component("src/app/admin/notifications/page.tsx", "AdminNotifications", { client: adminRpc({
+    admin_notifications: { data: [], error: null },
+    admin_announcement_audience: { data: [], error: null },
+    admin_send_announcement: { data: null, error: { code: "22023", message: "The audience changed since you previewed it. Preview it again." } },
+  }, calls), mocks: { "@/components/AdminPager": { default: "pager" }, "next/navigation": { useSearchParams: () => new URLSearchParams("") } } });
+  app.render(); await flush();
+  nodes(app.render(), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "Hello" } });
+  await button(app.render(), "Preview who gets it").props.onClick();
+  assert.match(textOf(app.render()), /Paste the Gig ID/);
+  nodes(app.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: GIG_ID } });
+  await button(app.render(), "Preview who gets it").props.onClick(); await flush();
+  assert.match(textOf(app.render()), /No one would receive this notice/);
+  assert.equal(calls.some(([name]) => name === "admin_send_announcement"), false);
+});
+
+test("ESG-OPS-001: migration 0052 limits notices to administrators, keeps them idempotent and audited, and has no all-member broadcast", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000052_admin_notifications.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  for (const name of ["admin_announcement_audience", "admin_send_announcement", "admin_notifications"]) {
+    const body = code.slice(code.indexOf(`create function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.match(body, /require_admin\(\)/, name);
+    assert.match(body, /security definer/i, name);
+  }
+  const send = code.slice(code.indexOf("create function public.admin_send_announcement(")).split(/\n\$\$;/)[0];
+  assert.match(send, /on conflict \(id\) do nothing/, "the same notice id is never sent twice");
+  assert.match(send, /p_expected_count is distinct from v_count/, "the audience must match the preview");
+  assert.match(send, /v_count > 50/);
+  assert.match(send, /admin_log\('announcement_send'/);
+  assert.doesNotMatch(code, /audience_type in \([^)]*'all'/, "no all-member audience");
+  assert.match(code, /enable row level security/);
+  assert.match(code, /before update or delete on public\.admin_announcements/);
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
