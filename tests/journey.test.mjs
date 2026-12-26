@@ -387,3 +387,14 @@ test("ESG-OPS-001: migration 0050 limits the dashboard to administrators, never 
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
+
+test("Sign-up: an email whose owner never finished setting up is not 'already registered' (migration 0056)", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000056_email_registered_finished_only.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  assert.match(code, /join public\.profiles p on p\.id = u\.id/);
+  assert.match(code, /p\.onboarding_completed_at is not null/, "only a finished account counts");
+  assert.match(code, /lower\(u\.email\) = lower\(p_email\)/);
+  assert.match(code, /grant execute on function public\.email_registered\(text\) to anon, authenticated/);
+  assert.doesNotMatch(code, /grant[^;]*\bpublic\b[^;]*to\s+public/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
