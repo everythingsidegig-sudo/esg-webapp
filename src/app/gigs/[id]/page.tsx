@@ -16,6 +16,7 @@ import GigProgress from "@/components/GigProgress";
 import ChatPanel from "@/components/ChatPanel";
 import ProofPhotos from "@/components/ProofPhotos";
 import ReportButton from "@/components/ReportButton";
+import AssistedDraftNotice from "@/components/AssistedDraftNotice";
 import { canAddProofPhotos } from "@/lib/proof-photos";
 import TagChip from "@/components/TagChip";
 import { gigTagNames } from "@/lib/tags";
@@ -379,6 +380,7 @@ function GigDetails({ id }: { id: string }) {
         </div>
       )}
 
+      {isPoster && gig.status === "draft" && <AssistedDraftNotice gigId={gig.id} />}
       {isPoster && gig.status === "draft" && (
         <div className="space-y-2 rounded-2xl border border-neutral-200 bg-white p-4">
           <h2 className="font-medium">{requested ? "This request is a draft" : "This gig is a draft"}</h2>
