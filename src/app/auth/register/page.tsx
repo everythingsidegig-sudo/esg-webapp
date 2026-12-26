@@ -118,10 +118,15 @@ function RegisterInner() {
     pending.current = true; setBusy(true);
     try {
       const { error: updateError } = await supabase.auth.updateUser({ password });
-      if (updateError) throw updateError;
+      // The same password again means this account already has it (set earlier in this sign-up, then the person
+      // came back): that is what they want, so carry on instead of calling it a failure.
+      if (updateError && (updateError as { code?: string }).code !== "same_password") throw updateError;
       goTo("photo");
     } catch (error) {
-      setError(friendlyError(error, "Couldn't set your password. Please try again."));
+      const code = (error as { code?: string } | null)?.code;
+      setError(code === "session_expired" || code === "session_not_found"
+        ? "Your sign-up session has expired. Go back to Sign Up and ask for a new code."
+        : friendlyError(error, "Couldn't set your password. Please try again."));
     } finally {
       pending.current = false; setBusy(false);
     }
