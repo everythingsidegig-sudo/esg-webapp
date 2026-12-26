@@ -2,6 +2,7 @@
 
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
+import AdminGigControls from "@/components/AdminGigControls";
 import StatusBadge from "@/components/StatusBadge";
 import { createClient } from "@/lib/supabase/client";
 import { formatMoney } from "@/lib/money";
@@ -41,6 +42,7 @@ function AdminGig({ id }: { id: string }) {
       <div className="flex items-start justify-between gap-2"><h1 className="text-2xl font-extrabold">{detail.title}</h1><StatusBadge status={detail.status} /></div>
       <p className="text-xs text-neutral-500">Opening this page was recorded in the audit log. Gig ID {detail.id}</p>
       <Link href={`/admin/notifications?audience=gig&id=${detail.id}`} className="touch-link text-sm font-medium text-brand-700">Send a notice to the people on this gig</Link>
+      <AdminGigControls gigId={detail.id} />
       <section className="space-y-1 rounded-2xl border border-neutral-200 bg-white p-4 text-sm">
         <p className="whitespace-pre-wrap text-neutral-700">{detail.description}</p>
         <p className="pt-2">{detail.service_type} · {detail.price_type === "negotiable" ? "Negotiable" : "Fixed price"} · budget {formatMoney(detail.amount)}

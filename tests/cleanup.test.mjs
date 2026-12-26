@@ -28,6 +28,7 @@ import * as resetPendingLib from "../src/lib/reset-pending.ts";
 import * as analyticsLib from "../src/lib/admin-analytics.ts";
 import * as safetyLib from "../src/lib/safety.ts";
 import * as noticesLib from "../src/lib/notices.ts";
+import * as adminActionsLib from "../src/lib/admin-actions.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
 // location.ts has extension-less relative imports (./journey, ./geocoding) that
@@ -126,6 +127,8 @@ async function component(path, name, overrides = {}) {
     "@/components/TagChip": { default: "tag-chip" },
     "@/components/ProfilePhoto": { default: "profile-photo" },
     "@/components/ReportButton": { default: "report-button" },
+    "@/components/AdminUserControls": { default: "admin-user-controls" },
+    "@/components/AdminGigControls": { default: "admin-gig-controls" },
     "@/components/OfferedServices": { default: "offered-services" },
     "@/components/SavedServices": { default: "saved-services" },
     "@/components/SettleDisputeButton": { default: "settle-dispute-button" },
@@ -139,6 +142,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/admin-analytics": analyticsLib,
     "@/lib/safety": safetyLib,
     "@/lib/notices": noticesLib,
+    "@/lib/admin-actions": adminActionsLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
     "@/components/PaymentMethodChoice": { default: "payment-method-choice" },
@@ -7421,6 +7425,106 @@ test("ESG-OPS-001: migration 0052 limits notices to administrators, keeps them i
   assert.doesNotMatch(code, /audience_type in \([^)]*'all'/, "no all-member audience");
   assert.match(code, /enable row level security/);
   assert.match(code, /before update or delete on public\.admin_announcements/);
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
+
+// ===========================================================================
+// ESG-OPS-001 5.2 / 5.3 / 6.2: write actions
+// ===========================================================================
+test("Admin action: needs a written reason and a confirmation, runs once, keeps the box open with the server's refusal", async () => {
+  const runs = [];
+  let outcome = "This member was changed by someone else. Reload and try again.";
+  const app = await component("src/components/AdminReasonAction.tsx", "AdminReasonAction", { globals: { window: { confirm: () => true } } });
+  const props = { label: "Suspend account", run: async (reason) => { runs.push(reason); return outcome; } };
+  app.render(props);
+  nodes(app.render(props), (node) => node.type === "button" && textOf(node) === "Suspend account")[0].props.onClick();
+  const submit = () => nodes(app.render(props), (node) => node.type === "button" && textOf(node) === "Suspend account")[0];
+  await submit().props.onClick();
+  assert.match(textOf(app.render(props)), /Write the reason/);
+  assert.equal(runs.length, 0);
+  nodes(app.render(props), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "  Harassing members  " } });
+  const tap = submit().props.onClick;
+  await Promise.all([tap(), tap()]); await flush();
+  assert.deepEqual(runs, ["Harassing members"], "one run, trimmed reason");
+  assert.match(textOf(nodes(app.render(props), (node) => node.props.role === "alert")[0]), /changed by someone else/);
+  assert.equal(nodes(app.render(props), (node) => node.type === "textarea")[0].props.value, "  Harassing members  ", "what was typed is kept");
+  outcome = null;
+  await submit().props.onClick(); await flush();
+  assert.equal(nodes(app.render(props), (node) => node.type === "textarea").length, 0, "closes after success");
+});
+
+test("Admin user controls: send the state the screen showed, so a stale screen is refused; administrators cannot be suspended", async () => {
+  const calls = [];
+  const controls = (fields = {}) => ({ posting_restricted_at: null, suspended_at: null, is_admin: false, open_gigs: 2, history: [{ action: "restrict_posting", reason: "Spam", admin: "Owner", created_at: "2026-12-01T10:00:00Z" }], ...fields });
+  const mocks = { "@/components/AdminReasonAction": { default: "reason-action" } };
+  const app = await component("src/components/AdminUserControls.tsx", "AdminUserControls", { client: adminRpc({ admin_user_controls: { data: controls(), error: null }, admin_set_suspension: { data: null, error: null }, admin_set_posting_restriction: { data: null, error: null } }, calls), mocks });
+  const props = { userId: "u-1" };
+  app.render(props); await flush();
+  const text = textOf(app.render(props));
+  assert.match(text, /Posting:\s*Allowed/);
+  assert.match(text, /2 open or in-progress gigs involve them/);
+  assert.match(text, /Posting restricted by @Owner|Posting restricted/);
+  const actions = nodes(app.render(props), (node) => node.type === "reason-action");
+  assert.deepEqual(actions.map((node) => node.props.label), ["Restrict posting", "Suspend account"]);
+  assert.equal(await actions[1].props.run("Fraud"), null);
+  assert.deepEqual(calls.find(([name]) => name === "admin_set_suspension"), ["admin_set_suspension", { p_user_id: "u-1", p_suspended: true, p_was_suspended: false, p_reason: "Fraud" }]);
+  assert.equal(await actions[0].props.run("Too many reports"), null);
+  assert.deepEqual(calls.find(([name]) => name === "admin_set_posting_restriction")[1], { p_user_id: "u-1", p_restricted: true, p_was_restricted: false, p_reason: "Too many reports" });
+
+  const restricted = await component("src/components/AdminUserControls.tsx", "AdminUserControls", { client: adminRpc({ admin_user_controls: { data: controls({ posting_restricted_at: "2026-12-01T10:00:00Z", suspended_at: "2026-12-02T10:00:00Z" }), error: null } }), mocks });
+  restricted.render(props); await flush();
+  assert.deepEqual(nodes(restricted.render(props), (node) => node.type === "reason-action").map((node) => node.props.label), ["Restore posting", "Reactivate account"]);
+  const admin = await component("src/components/AdminUserControls.tsx", "AdminUserControls", { client: adminRpc({ admin_user_controls: { data: controls({ is_admin: true }), error: null } }), mocks });
+  admin.render(props); await flush();
+  assert.deepEqual(nodes(admin.render(props), (node) => node.type === "reason-action").map((node) => node.props.label), ["Restrict posting"]);
+  assert.match(textOf(admin.render(props)), /Administrators cannot be suspended here/);
+  const refused = await component("src/components/AdminUserControls.tsx", "AdminUserControls", { client: adminRpc({ admin_user_controls: { data: null, error: { code: "42501" } } }), mocks });
+  refused.render(props); await flush();
+  assert.match(textOf(refused.render(props)), /don't have access/);
+});
+
+test("Admin gig controls: hide and show carry the visibility the screen saw", async () => {
+  const calls = [];
+  const mocks = { "@/components/AdminReasonAction": { default: "reason-action" } };
+  const app = await component("src/components/AdminGigControls.tsx", "AdminGigControls", { client: adminRpc({ admin_gig_controls: { data: { hidden_at: null, history: [] }, error: null }, admin_set_gig_hidden: { data: null, error: { code: "P0001", message: "This gig was changed by someone else. Reload and try again." } } }, calls), mocks });
+  const props = { gigId: "g-1" };
+  app.render(props); await flush();
+  const action = nodes(app.render(props), (node) => node.type === "reason-action")[0];
+  assert.equal(action.props.label, "Hide from browse and search");
+  assert.match(await action.props.run("Unsafe request"), /changed by someone else/);
+  assert.deepEqual(calls.find(([name]) => name === "admin_set_gig_hidden")[1], { p_gig_id: "g-1", p_hidden: true, p_was_hidden: false, p_reason: "Unsafe request" });
+  assert.match(textOf(app.render(props)), /Visibility:\s*Visible/);
+});
+
+test("ESG-OPS-001: migration 0053 enforces restrictions in the database, checks the state the admin saw, records who and why, and never lets members change the flags", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000053_admin_write_actions.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  for (const name of ["admin_user_controls", "admin_gig_controls", "admin_set_posting_restriction", "admin_set_suspension", "admin_set_gig_hidden"]) {
+    const body = code.slice(code.indexOf(`create function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.match(body, /require_admin\(\)/, name);
+    assert.match(body, /security definer/i, name);
+  }
+  for (const name of ["admin_set_posting_restriction", "admin_set_suspension", "admin_set_gig_hidden"]) {
+    const body = code.slice(code.indexOf(`create function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.match(body, /for update;/, `${name} locks the row`);
+    assert.match(body, /changed by someone else/, `${name} refuses a stale screen`);
+    assert.match(body, /char_length\(v_reason\) < 5/, `${name} needs a reason`);
+    assert.match(body, /admin_action_events/, `${name} records who and why`);
+    assert.match(body, /admin_log\(/, `${name} is audited`);
+    assert.match(body, /insert into public\.notifications/, `${name} tells the person`);
+  }
+  assert.match(code, /An administrator cannot be suspended here/);
+  assert.match(code, /You cannot suspend your own account/);
+  assert.match(code, /create trigger trg_enforce_poster_rules before insert or update of status on public\.gigs/);
+  assert.match(code, /create trigger trg_enforce_claim_rules before insert on public\.claims/);
+  assert.match(code, /create trigger trg_enforce_chat_rules before insert on public\.chat_messages/);
+  const poster = code.slice(code.indexOf("create function esg_private.enforce_poster_rules")).split(/\n\$\$;/)[0];
+  assert.match(poster, /not in \('active', 'saved_non_public'\)/, "drafts and later steps are untouched");
+  assert.match(poster, /selected_provider_id is not null then return new/, "a helper accepting a request is not new posting");
+  assert.equal((code.match(/and hidden_at is null/g) ?? []).length, 2, "both discovery policies hide hidden gigs");
+  assert.doesNotMatch(code, /grant (update|all)[^;]*on public\.(profiles|gigs)/i, "no member write access to the flags");
+  assert.match(code, /'suspended', \(select pg_catalog\.count/);
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
