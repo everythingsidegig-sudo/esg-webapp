@@ -5,6 +5,7 @@ const CARDS = [
   { href: "/admin/users", title: "Users", text: "Find a member by username, email or ID and see their record and gigs." },
   { href: "/admin/gigs", title: "Gigs", text: "Search gigs by ID, title, status or category." },
   { href: "/admin/notifications", title: "Notifications", text: "See what members were sent, and send a notice to the people affected." },
+  { href: "/admin/settings", title: "Marketplace settings", text: "Turn a service on or off for new gigs, with a reason and an undo." },
   { href: "/admin/assisted", title: "Assisted posting", text: "Prepare a private draft for a member, who approves it before anything is posted." },
   { href: "/admin/safety", title: "Safety reports", text: "Reports about members and gigs: review, note, prioritise and close." },
   { href: "/admin/disputes", title: "Disputes", text: "Review reported disputes and close them." },

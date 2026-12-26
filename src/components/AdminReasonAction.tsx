@@ -6,8 +6,8 @@ export const MIN_ACTION_REASON = 5;
 
 // One administrator command that needs a written reason: a button opens the reason box, the command runs once,
 // and a refusal from the server is shown without losing what was typed. `run` returns an error text or null.
-export default function AdminReasonAction({ label, hint, danger = false, run }: {
-  label: string; hint?: string; danger?: boolean; run: (reason: string) => Promise<string | null>;
+export default function AdminReasonAction({ label, hint, danger = false, confirmText, run }: {
+  label: string; hint?: string; danger?: boolean; confirmText?: string; run: (reason: string) => Promise<string | null>;
 }) {
   const pending = useRef(false);
   const [open, setOpen] = useState(false);
@@ -19,7 +19,7 @@ export default function AdminReasonAction({ label, hint, danger = false, run }: 
     if (pending.current) return;
     const text = reason.trim();
     if (text.length < MIN_ACTION_REASON) { setError("Write the reason."); return; }
-    if (!window.confirm(`${label}? The member or gig owner is told, and this is recorded.`)) return;
+    if (!window.confirm(confirmText ?? `${label}? The member or gig owner is told, and this is recorded.`)) return;
     pending.current = true; setBusy(true); setError(null);
     const failure = await run(text);
     pending.current = false; setBusy(false);
@@ -31,7 +31,7 @@ export default function AdminReasonAction({ label, hint, danger = false, run }: 
   return (
     <div className="space-y-2 rounded-xl bg-neutral-50 p-3">
       {hint && <p className="text-xs text-neutral-600">{hint}</p>}
-      <label className="block text-sm font-medium">Reason (required, the member sees it)
+      <label className="block text-sm font-medium">Reason (required)
         <textarea rows={2} maxLength={1000} value={reason} onChange={(event) => { setReason(event.target.value); setError(null); }}
           className="mt-1 w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm" />
       </label>
