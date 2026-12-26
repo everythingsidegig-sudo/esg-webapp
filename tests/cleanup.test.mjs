@@ -23,6 +23,7 @@ import * as swipeLib from "../src/lib/swipe.ts";
 import * as gigDraftLib from "../src/lib/gig-draft.ts";
 import * as paymentMethodsLib from "../src/lib/payment-methods.ts";
 import * as adminLib from "../src/lib/admin.ts";
+import * as authCodeLib from "../src/lib/auth-code.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
 // location.ts has extension-less relative imports (./journey, ./geocoding) that
@@ -128,6 +129,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/service-sync": serviceSyncLib,
     "@/lib/payment-methods": paymentMethodsLib,
     "@/lib/admin": adminLib,
+    "@/lib/auth-code": authCodeLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
     "@/components/PaymentMethodChoice": { default: "payment-method-choice" },
@@ -7044,4 +7046,29 @@ test("Admin audit page lists who did what and is read-only", async () => {
   app.render(); await flush();
   assert.match(textOf(app.render()), /@Owner Opened a user · user u-1/);
   assert.equal(nodes(app.render(), (node) => node.type === "button").filter((node) => !/Previous|Next/.test(textOf(node))).length, 0);
+});
+
+test("forgot-password: a code that was already used by an earlier send, which signed the person in, carries on instead of saying it expired", async () => {
+  const { app, destinations } = await codeStep({ auth: {
+    resetPasswordForEmail: async () => ({ error: null }),
+    verifyOtp: async () => ({ error: { code: "otp_expired", message: "Token has expired or is invalid" } }),
+    getSession: async () => ({ data: { session: { user: { email: "Person@Example.com" } } } }),
+  } });
+  nodes(app.render(), (node) => node.props.id === "recovery-code")[0].props.onChange({ target: { value: "12345678" } });
+  await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(destinations, ["/auth/reset-password"]);
+  assert.equal(nodes(app.render(), (node) => node.props.role === "alert").length, 0);
+  assert.equal(button(app.render(), "Verifying…").props.disabled, true, "stays locked until the next page replaces it, so it cannot be sent again");
+});
+
+test("forgot-password: a wrong code still fails when someone ELSE is signed in on this device", async () => {
+  const { app, destinations } = await codeStep({ auth: {
+    resetPasswordForEmail: async () => ({ error: null }),
+    verifyOtp: async () => ({ error: { code: "otp_expired", message: "Token has expired or is invalid" } }),
+    getSession: async () => ({ data: { session: { user: { email: "someone-else@example.com" } } } }),
+  } });
+  nodes(app.render(), (node) => node.props.id === "recovery-code")[0].props.onChange({ target: { value: "12345678" } });
+  await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(destinations, []);
+  assert.equal(String(nodes(app.render(), (node) => node.props.role === "alert")[0].props.children), "Verification code expired.");
 });

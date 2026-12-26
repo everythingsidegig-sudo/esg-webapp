@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { signedInWithEmail } from "@/lib/auth-code";
 
 // ESG-AUTH-003 v1.0: email -> code (10-min expiry, set in Supabase Auth settings)
 // -> new password on /auth/reset-password. No reset link, no OTP screen skipped,
@@ -71,14 +72,18 @@ export default function ForgotPassword() {
     setError(null);
     if (!/^\d{8}$/.test(code.trim())) { setError("Enter the 8-digit verification code."); return; }
     pending.current = true; setSubmitting(true);
+    let moving = false;
     try {
       const { error } = await supabase.auth.verifyOtp({ email: email.trim(), token: code.trim(), type: "recovery" });
-      if (error) throw error;
+      // A code works once: if an earlier send of it already signed this person in, carry on rather than call it expired.
+      if (error && !(await signedInWithEmail(supabase, email))) throw error;
+      moving = true;
       router.replace("/auth/reset-password");
     } catch (error) {
       setError(recoveryError(error) ?? "Invalid verification code.");
     } finally {
-      pending.current = false; setSubmitting(false);
+      // After success the form stays locked until the next page replaces it, so it cannot be sent a second time.
+      if (!moving) { pending.current = false; setSubmitting(false); }
     }
   }
 
