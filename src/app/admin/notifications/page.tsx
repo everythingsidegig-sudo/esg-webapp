@@ -2,14 +2,16 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import AdminEmailRetry from "@/components/AdminEmailRetry";
 import AdminNoticeResend from "@/components/AdminNoticeResend";
 import AdminPager from "@/components/AdminPager";
 import { createClient } from "@/lib/supabase/client";
 import { PAGE_SIZE, adminError, isUuid } from "@/lib/admin";
+import { emailErrorLabel, emailStateLabel } from "@/lib/email-delivery";
 import { AUDIENCES, NOTICE_MAX, READ_STATES, SOURCES, noticePreview, noticeProblem, sourceLabel } from "@/lib/notices";
 
 type Recipient = { user_id: string; username: string; role: string };
-type Row = { id: string; recipient_reference?: string | null; gig_reference?: string | null; template_key?: string | null; template_version?: number | null; recipient_username: string | null; type: string; message: string; gig_id: string | null; announcement_id: string | null; read: boolean; created_at: string; event_id?: string; attempts?: number; is_resend?: boolean; resent_by_username?: string | null; can_resend?: boolean; total_count: number };
+type Row = { id: string; recipient_reference?: string | null; gig_reference?: string | null; template_key?: string | null; template_version?: number | null; recipient_username: string | null; type: string; message: string; gig_id: string | null; announcement_id: string | null; read: boolean; created_at: string; event_id?: string; attempts?: number; is_resend?: boolean; resent_by_username?: string | null; can_resend?: boolean; email_status?: string | null; email_attempts?: number | null; email_error?: string | null; email_updated_at?: string | null; can_retry_email?: boolean; total_count: number };
 type Preview = { key: string; noticeId: string; recipients: Recipient[]; targetId: string };
 
 // ESG-OPS-001 section 11: what members were sent, and notices to the people a problem affects.
@@ -26,6 +28,8 @@ function AdminNotifications() {
   const [formError, setFormError] = useState<string | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const [mailing, setMailing] = useState(false);
+  const [mailNote, setMailNote] = useState<string | null>(null);
 
   const [source, setSource] = useState("");
   const [read, setRead] = useState("");
@@ -85,6 +89,21 @@ function AdminNotifications() {
     setPreview(null); setMessage(""); setReload((value) => value + 1);
   }
 
+  // Emails also go out on a schedule when one is set up; this sends whatever is waiting right now.
+  async function sendWaiting() {
+    if (pending.current) return;
+    pending.current = true; setMailing(true); setMailNote(null);
+    try {
+      const response = await fetch("/api/notifications/send-emails", { method: "POST" });
+      const body = (await response.json().catch(() => null)) as { configured?: boolean; sent?: number; failed?: number; skipped?: number; error?: string } | null;
+      if (!response.ok) setMailNote(body?.error ?? "Couldn't send the waiting emails.");
+      else if (body?.configured === false) setMailNote("Email sending is not set up yet (the email provider key is missing), so nothing was sent.");
+      else setMailNote(`${body?.sent ?? 0} accepted by the provider, ${body?.failed ?? 0} failed, ${body?.skipped ?? 0} skipped.`);
+      setReload((value) => value + 1);
+    } catch { setMailNote("Couldn't send the waiting emails."); }
+    finally { pending.current = false; setMailing(false); }
+  }
+
   const field = "w-full rounded-xl border border-neutral-300 px-3 py-2 text-sm";
   const rows = current?.rows ?? [];
   return (
@@ -126,7 +145,11 @@ function AdminNotifications() {
 
       <section aria-label="What was sent" className="space-y-3">
         <h2 className="text-lg font-semibold">What members were sent</h2>
-        <p className="text-xs text-neutral-500">In-app notifications only. Emails are not recorded yet, so no email status is shown. Viewing this list is recorded in the audit log.</p>
+        <p className="text-xs text-neutral-500">In-app notifications, and the email sent for event notices. &ldquo;Accepted by the email provider&rdquo; is not proof the member received or read it. Viewing this list is recorded in the audit log.</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" disabled={mailing} onClick={() => void sendWaiting()} className="min-h-11 rounded-xl border border-brand-600 bg-white px-4 text-sm font-medium text-brand-700 disabled:opacity-60">{mailing ? "Sending…" : "Send waiting emails now"}</button>
+          {mailNote && <p role="status" className="text-sm text-neutral-700">{mailNote}</p>}
+        </div>
         <div className="flex flex-wrap gap-3">
           <label className="text-sm font-medium">Kind
             <select value={source} onChange={(event) => { setSource(event.target.value); setOffset(0); }} className={`${field} mt-1 block`}>
@@ -152,6 +175,8 @@ function AdminNotifications() {
                 <p className="text-neutral-700">{row.message}</p>
                 {(row.attempts ?? 1) > 1 || row.is_resend ? <p className="text-xs text-neutral-500">{row.is_resend ? `Sent again by @${row.resent_by_username ?? "an administrator"} · ` : ""}Event {row.event_id} · {row.attempts} {row.attempts === 1 ? "delivery" : "deliveries"} in the app</p> : null}
                 <p className="text-xs text-neutral-400">{new Date(row.created_at).toLocaleString()}{row.gig_reference ? ` · ${row.gig_reference}` : ""}{row.template_key ? ` · template ${row.template_key} v${row.template_version}` : ""}{row.announcement_id ? ` · notice ${row.announcement_id}` : ""}</p>
+                {row.email_status !== undefined && <p className="text-xs text-neutral-500">{emailStateLabel(row.email_status)}{row.email_status && row.email_status !== "queued" && row.email_status !== "sending" ? ` · ${row.email_attempts ?? 0} ${row.email_attempts === 1 ? "attempt" : "attempts"}` : ""}{row.email_error ? ` · ${emailErrorLabel(row.email_error)}` : ""}{row.email_updated_at ? ` · ${new Date(row.email_updated_at).toLocaleString()}` : ""}</p>}
+                {row.can_retry_email && <div className="mt-2"><AdminEmailRetry notificationId={row.id} onDone={(message) => { setSent(message); setReload((value) => value + 1); }} /></div>}
                 {row.can_resend && <div className="mt-2"><AdminNoticeResend notificationId={row.id} onDone={(message) => { setSent(message); setReload((value) => value + 1); }} /></div>}
               </li>
             ))}

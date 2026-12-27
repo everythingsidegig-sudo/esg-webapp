@@ -34,6 +34,7 @@ import * as adminProfileLib from "../src/lib/admin-profile.ts";
 import * as noticeTemplatesLib from "../src/lib/notice-templates.ts";
 import * as csvLib from "../src/lib/csv.ts";
 import * as refusalsLib from "../src/lib/admin-refusals.ts";
+import * as emailLib from "../src/lib/email-delivery.ts";
 import * as adminActionsLib from "../src/lib/admin-actions.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
@@ -160,6 +161,8 @@ async function component(path, name, overrides = {}) {
     "@/lib/notice-templates": noticeTemplatesLib,
     "@/lib/csv": csvLib,
     "@/lib/admin-refusals": refusalsLib,
+    "@/lib/email-delivery": emailLib,
+    "@/components/AdminEmailRetry": { default: "email-retry" },
     "@/lib/admin-actions": adminActionsLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
@@ -7385,7 +7388,7 @@ test("Notices: preview shows exactly who gets it, sending uses one notice id and
   const app = await component("src/app/admin/notifications/page.tsx", "AdminNotifications", { client, globals: { window: { confirm: () => true } }, mocks: { "@/components/AdminPager": { default: "pager" }, "next/navigation": { useSearchParams: () => new URLSearchParams(`audience=gig&id=${GIG_ID}`) } } });
   app.render(); await flush();
   assert.match(textOf(app.render()), /@Alice · ESG notice · not read yet/);
-  assert.match(textOf(app.render()), /Emails are not recorded yet/);
+  assert.match(textOf(app.render()), /not proof the member received or read it/);
   assert.equal(nodes(app.render(), (node) => node.type === "input")[0].props.value, GIG_ID, "the gig page link pre-fills the ID");
 
   await button(app.render(), "Preview who gets it").props.onClick();
@@ -8387,4 +8390,102 @@ test("ESG-OPS-001 11.3: migration 0066 lets a dispute-closure notice be resent o
   assert.match(check, /assisted_draft_expired/, "the 0065 checks are kept");
   assert.doesNotMatch(code, /update public\./, "nothing is repeated or changed");
   assert.doesNotMatch(code, /pg_catalog\.(position|substring|overlay|extract|trim)\(/);
+});
+
+test("Email log: each notice shows its email state honestly, a failed one can be retried, and 'sent' is never called delivered", async () => {
+  const mocks = { "@/components/AdminPager": { default: "pager" }, "next/navigation": { useSearchParams: () => new URLSearchParams("") } };
+  const rows = [
+    noticeRow({ id: "n-1", email_status: "sent", email_attempts: 1, email_error: null, email_updated_at: "2026-12-20T10:01:00Z" }),
+    noticeRow({ id: "n-2", email_status: "failed", email_attempts: 3, email_error: "provider_rejected", email_updated_at: "2026-12-20T10:02:00Z", can_retry_email: true }),
+    noticeRow({ id: "n-3", email_status: "queued", email_attempts: 0 }),
+    noticeRow({ id: "n-4", email_status: null }),
+  ];
+  const app = await component("src/app/admin/notifications/page.tsx", "AdminNotifications", { client: adminRpc({ admin_notifications: { data: rows, error: null } }), mocks });
+  app.render(); await flush();
+  const text = textOf(app.render());
+  assert.match(text, /Email accepted by the email provider \(not proof it arrived\) · 1 attempt/);
+  assert.match(text, /Email failed · 3 attempts · the provider rejected it/);
+  assert.match(text, /Email waiting to be sent/);
+  assert.match(text, /No email for this notice/);
+  assert.doesNotMatch(text, /delivered|received your/i, "never claims receipt");
+  const retry = nodes(app.render(), (node) => node.type === "email-retry");
+  assert.equal(retry.length, 1);
+  assert.equal(retry[0].props.notificationId, "n-2");
+});
+
+test("Email log: 'Send waiting emails now' calls the sender and reports what happened, including a missing provider key", async () => {
+  const mocks = { "@/components/AdminPager": { default: "pager" }, "next/navigation": { useSearchParams: () => new URLSearchParams("") } };
+  let reply = { ok: true, json: async () => ({ ok: true, configured: true, sent: 2, failed: 1, skipped: 0 }) };
+  const requests = [];
+  const globals = { window: { confirm: () => true }, fetch: async (url, init) => { requests.push([url, init]); return reply; } };
+  const app = await component("src/app/admin/notifications/page.tsx", "AdminNotifications", { client: adminRpc({ admin_notifications: { data: [], error: null } }), mocks, globals });
+  app.render(); await flush();
+  await button(app.render(), "Send waiting emails now").props.onClick(); await flush();
+  assert.equal(requests[0][0], "/api/notifications/send-emails");
+  assert.equal(requests[0][1].method, "POST");
+  assert.match(textOf(app.render()), /2 accepted by the provider, 1 failed, 0 skipped\./);
+  reply = { ok: true, json: async () => ({ ok: true, configured: false, sent: 0, failed: 0, skipped: 0 }) };
+  await button(app.render(), "Send waiting emails now").props.onClick(); await flush();
+  assert.match(textOf(app.render()), /not set up yet.*nothing was sent/);
+  reply = { ok: false, json: async () => ({ error: "Not allowed." }) };
+  await button(app.render(), "Send waiting emails now").props.onClick(); await flush();
+  assert.match(textOf(app.render()), /Not allowed\./);
+});
+
+test("Email log: retrying a failed email sends the reason and shows a refusal", async () => {
+  const calls = [];
+  let done = null;
+  const ok = await component("src/components/AdminEmailRetry.tsx", "AdminEmailRetry", { client: adminRpc({ admin_retry_email: { data: null, error: null } }, calls), mocks: { "@/components/AdminReasonAction": { default: "reason-action" } } });
+  const action = nodes(ok.render({ notificationId: "n-2", onDone: (message) => { done = message; } }), (node) => node.type === "reason-action")[0];
+  assert.equal(await action.props.run("Member says nothing arrived"), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(([name]) => name === "admin_retry_email")[1])), { p_notification_id: "n-2", p_reason: "Member says nothing arrived" });
+  assert.match(done, /queued/);
+  const bad = await component("src/components/AdminEmailRetry.tsx", "AdminEmailRetry", { client: adminRpc({ admin_retry_email: { data: null, error: { code: "P0001", message: "Only an email that failed can be retried. This one is sent." } } }, []), mocks: { "@/components/AdminReasonAction": { default: "reason-action" } } });
+  const action2 = nodes(bad.render({ notificationId: "n-2", onDone: () => { throw new Error("must not run"); } }), (node) => node.type === "reason-action")[0];
+  assert.match(await action2.props.run("Member says nothing arrived"), /Only an email that failed/);
+});
+
+test("Email log: wording helpers never call a provider-accepted email delivered, and failure codes carry no provider text", () => {
+  assert.match(emailLib.EMAIL_STATES.sent, /not proof it arrived/);
+  assert.equal(emailLib.failureCode(null, true), "timeout");
+  assert.equal(emailLib.failureCode(503, false), "provider_error");
+  assert.equal(emailLib.failureCode(422, false), "provider_rejected");
+  assert.equal(emailLib.failureCode(null, false), "send_error");
+  assert.equal(emailLib.emailSubject("dispute_closed"), "A dispute on your gig was closed");
+  assert.equal(emailLib.emailSubject("something_else"), "A notice from ESG");
+  const text = emailLib.emailText('Notice from ESG: x', "https://example.com");
+  assert.match(text, /not marketing/);
+  assert.match(text, /^Notice from ESG: x/);
+});
+
+test("ESG-OPS-001 11.2: migration 0067 queues event emails, keeps attempts, restricts the sender to the service role, and retries only verified failed emails", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000067_email_delivery_log.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  assert.match(code, /alter table public\.notification_emails enable row level security/);
+  assert.match(code, /alter table public\.notification_email_attempts enable row level security/);
+  assert.match(code, /revoke all on public\.notification_emails, public\.notification_email_attempts from anon, authenticated/);
+  assert.match(code, /grant execute on function public\.claim_notification_emails\(integer\), public\.record_notification_email_attempt\(uuid, text, text, text\)\s+to service_role/);
+  const adminGrant = code.slice(code.indexOf("grant execute on function public.admin_retry_email"));
+  assert.match(adminGrant, /to authenticated/);
+  assert.doesNotMatch(code.slice(code.indexOf("grant execute on function public.claim_notification_emails")).split(";")[0], /authenticated/, "members cannot run the sender functions");
+  const queue = code.slice(code.indexOf("create function esg_private.queue_notification_email")).split(/\n\$\$;/)[0];
+  assert.match(queue, /exception when others then/, "a queueing failure never undoes the notification");
+  assert.match(queue, /on conflict \(notification_id\) do nothing/);
+  const types = code.slice(code.indexOf("create function esg_private.emailable_notice_type")).split(/\n\$\$;/)[0];
+  for (const type of ["assisted_draft_ready", "assisted_draft_reminder", "assisted_draft_expired", "posting_restricted", "posting_restored", "gig_cancelled_by_admin", "dispute_closed"]) assert.match(types, new RegExp(type));
+  assert.doesNotMatch(types, /new_gig|nearby/, "nearby alerts are push + in-app, not email");
+  const claim = code.slice(code.indexOf("create function public.claim_notification_emails")).split(/\n\$\$;/)[0];
+  assert.match(claim, /for update skip locked/, "two runs never send the same email");
+  assert.match(claim, /e\.attempts < 3/, "automatic retries are capped");
+  const record = code.slice(code.indexOf("create function public.record_notification_email_attempt")).split(/\n\$\$;/)[0];
+  assert.match(record, /v_row\.status <> 'sending'/, "a late or repeated report changes nothing");
+  const retry = code.slice(code.indexOf("create function public.admin_retry_email")).split(/\n\$\$;/)[0];
+  assert.match(retry, /require_admin\(\)/);
+  assert.match(retry, /v_email\.status <> 'failed'/);
+  assert.match(retry, /v_email\.attempts >= 6/);
+  assert.match(retry, /notice_event_problem\(v_root\)/, "the event is verified again");
+  assert.match(retry, /admin_log\('email_retry'/);
+  assert.doesNotMatch(retry, /insert into public\.notifications/, "no second in-app notice");
+  assert.doesNotMatch(code, /pg_catalog\.(position|substring|overlay|extract|trim)\(/);
+  assert.doesNotMatch(code, /(?<!pg_catalog\.)\bleft\(/, "left() is schema-qualified");
 });
