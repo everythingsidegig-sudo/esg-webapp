@@ -138,6 +138,7 @@ async function component(path, name, overrides = {}) {
     "@/components/NoticeTemplateCard": { default: "notice-template-card" },
     "@/components/AdminExportButton": { default: "export-button" },
     "@/components/AdminRefusedAttempts": { default: "refused-attempts" },
+    "@/components/AdminNoticeResend": { default: "notice-resend" },
     "@/components/AssistedDraftNotice": { default: "assisted-draft-notice" },
     "@/components/AdminGigControls": { default: "admin-gig-controls" },
     "@/components/OfferedServices": { default: "offered-services" },
@@ -8305,4 +8306,68 @@ test("ESG-OPS-001 audit: migration 0064 keeps refusals append-only, writes only 
   assert.match(list, /require_admin\(\)/);
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
+
+test("Event notices: a resendable notice shows the resend button and its delivery count; a resend or a reminder does not", async () => {
+  const mocks = { "@/components/AdminPager": { default: "pager" }, "next/navigation": { useSearchParams: () => new URLSearchParams("") } };
+  const rows = [
+    noticeRow({ id: "n-1", type: "posting_restricted", can_resend: true, event_id: "n-1", attempts: 2, is_resend: false }),
+    noticeRow({ id: "n-2", type: "posting_restricted", can_resend: false, event_id: "n-1", attempts: 2, is_resend: true, resent_by_username: "Partner" }),
+    noticeRow({ id: "n-3", type: "assisted_draft_reminder", can_resend: false, event_id: "n-3", attempts: 1, is_resend: false }),
+  ];
+  const app = await component("src/app/admin/notifications/page.tsx", "AdminNotifications", { client: adminRpc({ admin_notifications: { data: rows, error: null } }), mocks });
+  app.render(); await flush();
+  const resend = nodes(app.render(), (node) => node.type === "notice-resend");
+  assert.equal(resend.length, 1, "only the original, resendable notice");
+  assert.equal(resend[0].props.notificationId, "n-1");
+  const text = textOf(app.render());
+  assert.match(text, /2 deliveries in the app/);
+  assert.match(text, /Sent again by @Partner/);
+  const before = nodes(app.render(), (node) => node.type === "notice-resend").length;
+  resend[0].props.onDone("Notice sent again.");
+  await flush();
+  assert.match(textOf(app.render()), /Notice sent again\./);
+  assert.ok(before === 1);
+});
+
+test("Event notices: resending uses one attempt id for retries, sends the typed reason, and shows a refusal", async () => {
+  const calls = [];
+  let done = null;
+  const ok = await component("src/components/AdminNoticeResend.tsx", "AdminNoticeResend", { client: adminRpc({ admin_resend_notice: { data: "x", error: null } }, calls), mocks: { "@/components/AdminReasonAction": { default: "reason-action" } }, props: undefined });
+  const element = ok.render({ notificationId: "n-1", onDone: (message) => { done = message; } });
+  const action = nodes(element, (node) => node.type === "reason-action")[0];
+  assert.equal(await action.props.run("Member says it never arrived"), null);
+  const first = calls.find(([name]) => name === "admin_resend_notice")[1];
+  assert.equal(first.p_notification_id, "n-1");
+  assert.equal(first.p_reason, "Member says it never arrived");
+  assert.match(first.p_attempt_id, /^[0-9a-f-]{36}$/);
+  assert.equal(done, "Notice sent again.");
+
+  const refused = [];
+  const bad = await component("src/components/AdminNoticeResend.tsx", "AdminNoticeResend", { client: adminRpc({ admin_resend_notice: { data: null, error: { code: "P0001", message: "Posting is no longer restricted for this member." } } }, refused), mocks: { "@/components/AdminReasonAction": { default: "reason-action" } } });
+  const action2 = nodes(bad.render({ notificationId: "n-1", onDone: () => { throw new Error("must not run"); } }), (node) => node.type === "reason-action")[0];
+  assert.match(await action2.props.run("Member says it never arrived"), /no longer restricted/);
+  await action2.props.run("Member says it never arrived");
+  const ids = refused.filter(([name]) => name === "admin_resend_notice").map(([, args]) => args.p_attempt_id);
+  assert.equal(ids[0], ids[1], "a retry after a refusal reuses the same attempt id");
+});
+
+test("ESG-OPS-001 11.2/11.3: migration 0065 resends only verified event notices, never the reminder, once per attempt, at most 3 times, without repeating the action", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000065_event_notice_resend.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  const resend = code.slice(code.indexOf("create function public.admin_resend_notice(")).split(/\n\$\$;/)[0];
+  assert.match(resend, /require_admin\(\)/);
+  assert.match(resend, /security definer/i);
+  assert.match(resend, /notice_event_problem\(v_root\)/, "the event is verified first");
+  assert.match(resend, /v_attempts >= 3/, "limited resends");
+  assert.match(resend, /insert into public\.notifications \(id, /, "the caller's attempt id is the notification id, so a retry cannot duplicate");
+  assert.match(resend, /admin_log\('notice_resend'/);
+  assert.doesNotMatch(resend, /update public\.(profiles|gigs|assisted_drafts)/, "no business action is repeated");
+  const types = code.slice(code.indexOf("create function esg_private.resendable_notice_type")).split(/\n\$\$;/)[0];
+  assert.doesNotMatch(types, /assisted_draft_reminder/, "one reminder event only");
+  for (const type of ["assisted_draft_ready", "assisted_draft_expired", "posting_restricted", "posting_restored", "gig_cancelled_by_admin"]) assert.match(types, new RegExp(type));
+  assert.match(code, /alter table public\.admin_notice_resends enable row level security/);
+  assert.match(code, /revoke all on public\.admin_notice_resends from anon, authenticated/);
+  assert.match(code, /grant execute on function public\.admin_resend_notice\(uuid, uuid, text\)/);
+  assert.doesNotMatch(code, /pg_catalog\.(position|substring|overlay|extract|trim)\(/);
 });
