@@ -32,6 +32,7 @@ import * as assistedLib from "../src/lib/assisted.ts";
 import * as adminAccessLib from "../src/lib/admin-access.ts";
 import * as adminProfileLib from "../src/lib/admin-profile.ts";
 import * as noticeTemplatesLib from "../src/lib/notice-templates.ts";
+import * as csvLib from "../src/lib/csv.ts";
 import * as adminActionsLib from "../src/lib/admin-actions.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
@@ -134,6 +135,7 @@ async function component(path, name, overrides = {}) {
     "@/components/AdminUserControls": { default: "admin-user-controls" },
     "@/components/AdminProfileEdit": { default: "admin-profile-edit" },
     "@/components/NoticeTemplateCard": { default: "notice-template-card" },
+    "@/components/AdminExportButton": { default: "export-button" },
     "@/components/AssistedDraftNotice": { default: "assisted-draft-notice" },
     "@/components/AdminGigControls": { default: "admin-gig-controls" },
     "@/components/OfferedServices": { default: "offered-services" },
@@ -153,6 +155,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/admin-access": adminAccessLib,
     "@/lib/admin-profile": adminProfileLib,
     "@/lib/notice-templates": noticeTemplatesLib,
+    "@/lib/csv": csvLib,
     "@/lib/admin-actions": adminActionsLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
@@ -8136,6 +8139,102 @@ test("ESG-OPS-001 AT-56: migration 0062 versions templates append-only, validate
   assert.doesNotMatch(proc, /insert into public\.notifications/);
   assert.equal((code.match(/Original wording/g) ?? []).length, 11);
   assert.doesNotMatch(code, /pg_catalog\.(position|substring|overlay|extract|trim)\(/, "special-syntax functions cannot be schema-qualified");
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
+
+// ===========================================================================
+// CSV export (ESG-OPS-001 7.4, 19)
+// ===========================================================================
+test("CSV: cells are quoted, spreadsheet formulas are defanged, and the file carries what it is, its filters and its as-of time", () => {
+  const { csvCell, buildCsv, exportFileName } = csvLib;
+  assert.equal(csvCell('He said "hi", ok'), '"He said ""hi"", ok"');
+  assert.equal(csvCell("line\nbreak"), '"line\nbreak"');
+  assert.equal(csvCell("=HYPERLINK(\"x\")"), '"\'=HYPERLINK(""x"")"');
+  assert.equal(csvCell("@cmd"), "'@cmd");
+  assert.equal(csvCell("-5 off"), "'-5 off");
+  assert.equal(csvCell(-12.5), "-12.5", "a real negative number stays a number");
+  assert.equal(csvCell(null), "");
+  assert.equal(csvCell(0), "0");
+  const file = buildCsv([["Report", "Users"], ["Search", "ann"]], ["ESG User ID", "Username"], [["ESG-USR-000001", "Ann"]]);
+  assert.equal(file, "\uFEFFReport,Users\r\nSearch,ann\r\n\r\nESG User ID,Username\r\nESG-USR-000001,Ann\r\n");
+  assert.equal(exportFileName("esg-users", "2026-12-26T10:00:00Z"), "esg-users-2026-12-26.csv");
+});
+
+test("CSV: pages are collected up to the cap, a failure returns no partial file, and a longer result is marked truncated", async () => {
+  const { collectPages } = csvLib;
+  const page = (n, total) => async (offset) => ({ rows: Array.from({ length: Math.min(n, total - offset) }, (_, i) => offset + i), total, error: null });
+  const all = await collectPages(page(100, 250), 100);
+  assert.equal(all.rows.length, 250);
+  assert.equal(all.truncated, false);
+  const capped = await collectPages(page(100, 1000), 100, 300);
+  assert.equal(capped.rows.length, 300);
+  assert.equal(capped.truncated, true);
+  const failing = await collectPages(async (offset) => offset === 0 ? { rows: [1, 2], total: 500, error: null } : { rows: [], total: 0, error: "down" }, 2);
+  assert.equal(failing.error, "down");
+  assert.equal(failing.rows.length, 0, "no half-finished file");
+});
+
+test("Export button: the server records and re-checks the export first, the file carries the server's as-of time, and a refusal produces no file", async () => {
+  const calls = [], saved = [];
+  class FakeBlob { constructor(parts) { this.text = parts.join(""); } }
+  const link = { click() { saved.push({ href: link.href, name: link.download }); }, remove() {} };
+  const globals = { Blob: FakeBlob, URL: { createObjectURL: (blob) => { saved.push({ blob }); return "blob:1"; }, revokeObjectURL() {} },
+    document: { createElement: () => link, body: { appendChild() {} } } };
+  const props = { kind: "users", label: "Export these results (CSV)", fileBase: "esg-users", filters: { query: "ann" },
+    collect: async () => ({ meta: [["Report", "Users"]], headers: ["Username"], rows: [["Ann"], ["=EVIL()"]] }) };
+  const app = await component("src/components/AdminExportButton.tsx", "AdminExportButton", { client: adminRpc({ admin_log_export: { data: "2026-12-26T10:00:00Z", error: null } }, calls), globals });
+  app.render(props);
+  await button(app.render(props), "Export these results (CSV)").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "admin_log_export")[1], { p_kind: "users", p_filters: { query: "ann" }, p_rows: 2, p_truncated: false });
+  const text = saved.find((entry) => entry.blob).blob.text;
+  assert.match(text, /Report,Users\r\nData as of \(UTC\),2026-12-26T10:00:00Z\r\nRows,2\r\n\r\nUsername\r\nAnn\r\n'=EVIL\(\)/);
+  assert.equal(saved.find((entry) => entry.name).name, "esg-users-2026-12-26.csv");
+  assert.match(textOf(app.render(props)), /Exported 2 rows/);
+  assert.match(textOf(app.render(props)), /Leaves out email, phone and addresses/);
+
+  const before = saved.length;
+  const denied = await component("src/components/AdminExportButton.tsx", "AdminExportButton", { client: adminRpc({ admin_log_export: { data: null, error: { code: "42501" } } }), globals });
+  denied.render(props);
+  await button(denied.render(props), "Export these results (CSV)").props.onClick(); await flush();
+  assert.match(textOf(denied.render(props)), /don't have access/);
+  assert.equal(saved.length, before, "no file when the server refuses");
+  const failed = await component("src/components/AdminExportButton.tsx", "AdminExportButton", { client: adminRpc({}), globals });
+  const failProps = { ...props, collect: async () => ({ meta: [], headers: [], rows: [], error: "Couldn't load that." }) };
+  failed.render(failProps);
+  await button(failed.render(failProps), "Export these results (CSV)").props.onClick(); await flush();
+  assert.match(textOf(failed.render(failProps)), /Couldn't load that/);
+  assert.equal(saved.length, before);
+});
+
+test("Users export: reads the searched text page by page, includes the readable ID and UUID, and leaves out email", async () => {
+  const calls = [];
+  const rowsFor = (n, offset) => Array.from({ length: n }, (_, i) => adminUser({ id: `u-${offset + i}`, username: `User${offset + i}`, user_reference: `ESG-USR-${String(offset + i + 1).padStart(6, "0")}`, total_count: 130 }));
+  const client = { rpc: async (name, args) => { calls.push([name, args]); return { data: args.p_limit === 100 ? rowsFor(Math.min(100, 130 - args.p_offset), args.p_offset) : rowsFor(1, 0), error: null }; } };
+  const app = await component("src/app/admin/users/page.tsx", "AdminUsers", { client, mocks: { "@/components/AdminPager": { default: "pager" } } });
+  nodes(app.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: "user" } });
+  await nodes(app.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} }); await flush();
+  const exportButton = nodes(app.render(), (node) => node.type === "export-button")[0];
+  assert.equal(exportButton.props.kind, "users");
+  assert.deepEqual(JSON.parse(JSON.stringify(exportButton.props.filters)), { query: "user" });
+  const data = await exportButton.props.collect();
+  assert.equal(data.rows.length, 130);
+  assert.deepEqual(JSON.parse(JSON.stringify(data.headers)), ["ESG User ID", "User UUID", "Username", "Registered (UTC)", "Setup finished", "Gigs posted", "Gigs helped"]);
+  assert.equal(data.rows[0][0], "ESG-USR-000001");
+  assert.equal(data.rows[0][1], "u-0");
+  assert.equal(JSON.stringify(data.rows).includes("@"), false, "no email address in the file");
+  assert.deepEqual(calls.filter(([, args]) => args.p_limit === 100).map(([, args]) => args.p_offset), [0, 100]);
+  assert.ok(calls.every(([, args]) => args.p_query === "user"), "the same search text as the screen");
+});
+
+test("ESG-OPS-001 7.4: migration 0063 records every export for administrators only, and changes nothing else", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000063_admin_export_log.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  const body = code.slice(code.indexOf("create function public.admin_log_export(")).split(/\n\$\$;/)[0];
+  assert.ok(body.indexOf("require_admin()") > 0 && body.indexOf("require_admin()") < body.indexOf("admin_log("));
+  assert.match(body, /p_kind not in \('users', 'gigs', 'user_gigs', 'dashboard_categories', 'dashboard_finance'\)/);
+  assert.match(body, /admin_log\('export', 'export', p_kind/);
+  assert.doesNotMatch(code, /\b(update|delete from|drop|alter)\b/i);
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });

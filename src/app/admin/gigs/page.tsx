@@ -3,6 +3,8 @@
 import { useRef, useState } from "react";
 import Link from "next/link";
 import AdminPager from "@/components/AdminPager";
+import AdminExportButton from "@/components/AdminExportButton";
+import { collectPages } from "@/lib/csv";
 import StatusBadge from "@/components/StatusBadge";
 import { createClient } from "@/lib/supabase/client";
 import { SERVICE_TYPES } from "@/lib/services";
@@ -34,6 +36,20 @@ export default function AdminGigs() {
   }
 
   const total = rows?.[0]?.total_count ?? 0;
+  // The export reads the same search, with the filters of the results on screen, 100 at a time.
+  async function collectGigs() {
+    const result = await collectPages<AdminGigRow>(async (at) => {
+      const { data, error: failure } = await supabase.rpc("admin_search_gigs", { p_query: applied.text, p_status: applied.status || null, p_service: applied.service || null, p_limit: 100, p_offset: at });
+      const page = (data as AdminGigRow[] | null) ?? [];
+      return { rows: page, total: page[0]?.total_count ?? 0, error: failure ? adminError(failure) : null };
+    }, 100);
+    return {
+      error: result.error, truncated: result.truncated,
+      meta: [["Report", "Gigs"], ["Search", applied.text], ["Status", applied.status || "any"], ["Category", applied.service || "any"], ["Dates", "UTC"], ["Money", "As entered on the gig (no currency conversion)"], ["Matching gigs", result.total]] as [string, string | number][],
+      headers: ["ESG Gig ID", "Gig UUID", "Title", "Category", "Status", "Amount", "Agreed amount", "Posted (UTC)", "Poster UUID", "Poster", "Helper UUID", "Helper"],
+      rows: result.rows.map((row) => [row.gig_reference ?? "", row.id, row.title, row.service_type, row.status, row.amount, row.agreed_amount, row.created_at, row.poster_id, row.poster_username, row.helper_id, row.helper_username]),
+    };
+  }
   const field = "min-h-11 rounded-xl border border-neutral-300 bg-white px-3";
   return (
     <div className="space-y-4">
@@ -68,7 +84,8 @@ export default function AdminGigs() {
               </li>
             ))}
           </ul>
-          <AdminPager offset={offset} shown={rows.length} total={total} pageSize={PAGE_SIZE} busy={busy} onPage={(next) => void run(applied, next)} />
+          <AdminExportButton kind="gigs" label="Export these results (CSV)" fileBase="esg-gigs" filters={{ query: applied.text, status: applied.status, service: applied.service }} collect={collectGigs} />
+            <AdminPager offset={offset} shown={rows.length} total={total} pageSize={PAGE_SIZE} busy={busy} onPage={(next) => void run(applied, next)} />
         </>
       )}
     </div>
