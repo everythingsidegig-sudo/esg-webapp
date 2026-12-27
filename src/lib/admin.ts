@@ -1,6 +1,7 @@
 // Shared by the Admin Portal pages (ESG-OPS-001). Pure helpers: the database functions are the authority, so
 // nothing here decides who may see what.
 import type { GigStatus } from "./database.types.ts";
+import { noteRefusal } from "./admin-refusals.ts";
 
 export type AdminUserRow = {
   id: string; user_reference?: string | null; username: string; email: string | null; created_at: string; onboarding_completed_at: string | null;
@@ -41,6 +42,7 @@ export const isUuid = (value: string): boolean => UUID.test(value.trim());
 // Errors are told apart (spec 2.4): no access, not found, bad input, anything else -- never shown as an empty result.
 export function adminError(error: unknown): string {
   const value = error as { code?: string; message?: string } | null;
+  noteRefusal(error, typeof window === "undefined" ? "/" : window.location.pathname);
   if (value?.code === "42501") return "You don't have access to the admin area.";
   if (value?.code === "P0002") return "That record wasn't found.";
   if ((value?.code === "22023" || value?.code === "P0001") && typeof value.message === "string" && value.message) return value.message;
