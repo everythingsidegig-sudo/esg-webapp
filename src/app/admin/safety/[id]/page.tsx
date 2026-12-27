@@ -11,8 +11,8 @@ import {
 type Detail = {
   id: string; target_type: string; reason: string; details: string; priority: string; status: string; outcome: string | null;
   created_at: string; updated_at: string; closed_at: string | null; closed_by: string | null; snapshot: Record<string, unknown>;
-  reporter: { id: string; username: string } | null; target_user: { id: string; username: string } | null;
-  target_gig: { id: string; title: string; status: string } | null;
+  reporter: { id: string; username: string } | null; target_user: { id: string; username: string; reference?: string | null } | null;
+  target_gig: { id: string; title: string; status: string; reference?: string | null } | null;
   events: { id: number; event: string; note: string | null; actor: string | null; created_at: string }[];
 };
 type Message = { id: string; sender_username: string; body: string; created_at: string };
@@ -97,8 +97,8 @@ function AdminSafetyReport({ id }: { id: string }) {
       <section aria-label="What was reported" className="space-y-1 rounded-2xl border border-neutral-200 bg-white p-4 text-sm">
         <p>Status <strong>{statusLabel(detail.status)}</strong>{detail.outcome ? <> · {outcomeLabel(detail.outcome)} by @{detail.closed_by}</> : null} · Priority <strong>{priorityLabel(detail.priority)}</strong></p>
         <p>Reported by {person(detail.reporter)} on {new Date(detail.created_at).toLocaleString()}</p>
-        {detail.target_user && <p>About {person(detail.target_user)}</p>}
-        {detail.target_gig && <p>About the gig <Link href={`/admin/gigs/${detail.target_gig.id}`} className="font-medium text-brand-700 hover:underline">{detail.target_gig.title}</Link> ({detail.target_gig.status})</p>}
+        {detail.target_user && <p>About {person(detail.target_user)}{detail.target_user.reference ? ` (${detail.target_user.reference})` : ""}</p>}
+        {detail.target_gig && <p>About the gig <Link href={`/admin/gigs/${detail.target_gig.id}`} className="font-medium text-brand-700 hover:underline">{detail.target_gig.title}</Link>{detail.target_gig.reference ? ` (${detail.target_gig.reference})` : ""} ({detail.target_gig.status})</p>}
         {detail.details ? <p className="whitespace-pre-wrap rounded-xl bg-neutral-50 p-3">{detail.details}</p> : <p className="text-neutral-500">No details were written.</p>}
         <details className="pt-1"><summary className="cursor-pointer text-neutral-600">What it looked like when it was reported</summary>
           <dl className="mt-1 space-y-0.5 text-xs text-neutral-600">

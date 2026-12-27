@@ -2,8 +2,8 @@
 // enforces them again.
 export const NOTICE_MAX = 500;
 export const AUDIENCES = [
-  { value: "gig", label: "The people on a gig", idLabel: "Gig ID", help: "Poster, chosen helper, requested helper and anyone who sent an offer." },
-  { value: "user", label: "One member", idLabel: "Member ID", help: "A single member." },
+  { value: "gig", label: "The people on a gig", idLabel: "Gig ID or ESG-GIG number", help: "Poster, chosen helper, requested helper and anyone who sent an offer." },
+  { value: "user", label: "One member", idLabel: "Member ID or ESG-USR number", help: "A single member." },
 ] as const;
 export const SOURCES = [{ value: "", label: "All" }, { value: "admin", label: "Notices from ESG" }, { value: "gig", label: "Gig updates" }] as const;
 export const READ_STATES = [{ value: "", label: "Read or not" }, { value: "unread", label: "Not read yet" }, { value: "read", label: "Read" }] as const;

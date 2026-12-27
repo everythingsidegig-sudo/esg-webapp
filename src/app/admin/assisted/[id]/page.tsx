@@ -10,8 +10,8 @@ import { paymentMethodsLabel } from "@/lib/payment-methods";
 import { AUTH_METHODS, eventLabel, isoToLocal, localToIso, methodLabel, stateLabel } from "@/lib/assisted";
 
 type Detail = {
-  gig_id: string; status: string; service_type: string; title: string; description: string; amount: number; price_type: string;
-  scheduled_at: string | null; location_text: string | null; payment_methods: string[]; poster: { id: string; username: string };
+  gig_id: string; gig_reference?: string | null; status: string; service_type: string; title: string; description: string; amount: number; price_type: string;
+  scheduled_at: string | null; location_text: string | null; payment_methods: string[]; poster: { id: string; username: string; reference?: string | null };
   state: string; version: number; pending_since: string; expires_at: string; authorization_method: string | null; authorization_reference: string | null;
   authorized_at: string | null; authorized_version: number | null; published_at: string | null; created_by: string | null; published_by_admin: string | null;
   poster_restricted: boolean; events: { event: string; version: number | null; note: string | null; actor: string | null; created_at: string }[];
@@ -56,12 +56,12 @@ function AdminAssistedDraft({ id }: { id: string }) {
     <div className="space-y-5">
       <Link href="/admin/assisted" className="touch-link text-sm font-medium text-brand-700">← Assisted posting</Link>
       <h1 className="text-2xl font-extrabold">{detail.title}</h1>
-      <p className="text-xs text-neutral-500">Opening this page was recorded in the audit log. Gig ID {detail.gig_id}</p>
+      <p className="text-xs text-neutral-500">Opening this page was recorded in the audit log. {detail.gig_reference ? `${detail.gig_reference} · ` : ""}Gig ID {detail.gig_id}</p>
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
       {notice && <p role="status" className="text-sm text-brand-700">{notice}</p>}
 
       <section aria-label="Status" className="space-y-1 rounded-2xl border border-neutral-200 bg-white p-4 text-sm">
-        <p>For <Link href={`/admin/users/${detail.poster.id}`} className="font-medium text-brand-700 hover:underline">@{detail.poster.username}</Link> · prepared by @{detail.created_by ?? "removed admin"}</p>
+        <p>For <Link href={`/admin/users/${detail.poster.id}`} className="font-medium text-brand-700 hover:underline">@{detail.poster.username}</Link>{detail.poster.reference ? ` (${detail.poster.reference})` : ""} · prepared by @{detail.created_by ?? "removed admin"}</p>
         <p><strong>{stateLabel(detail.state)}</strong> · version {detail.version}</p>
         {(detail.state === "pending" || detail.state === "authorized") && <p className="text-neutral-600">Expires {new Date(detail.expires_at).toLocaleDateString()} if not posted.</p>}
         {detail.authorization_method && <p>Approval: {methodLabel(detail.authorization_method)}{detail.authorization_reference ? ` · ${detail.authorization_reference}` : ""}{detail.authorized_version !== null ? ` · version ${detail.authorized_version}` : ""}</p>}

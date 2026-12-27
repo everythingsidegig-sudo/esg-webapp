@@ -7,7 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import { PAGE_SIZE, adminError } from "@/lib/admin";
 import { STATES, stateLabel } from "@/lib/assisted";
 
-type Row = { gig_id: string; title: string; poster_username: string | null; state: string; version: number; pending_since: string; created_by_username: string | null; total_count: number };
+type Row = { gig_id: string; gig_reference?: string | null; poster_reference?: string | null; title: string; poster_username: string | null; state: string; version: number; pending_since: string; created_by_username: string | null; total_count: number };
 
 // ESG-OPS-001 section 9: drafts prepared for members.
 export default function AdminAssisted() {
@@ -45,8 +45,8 @@ export default function AdminAssisted() {
           {rows.map((row) => (
             <li key={row.gig_id}>
               <Link href={`/admin/assisted/${row.gig_id}`} className="block rounded-2xl border border-neutral-200 bg-white p-3 shadow-sm hover:border-brand-300">
-                <span className="block font-semibold">{row.title}</span>
-                <span className="block text-sm text-neutral-600">For @{row.poster_username ?? "removed member"} · {stateLabel(row.state)} · version {row.version}</span>
+                <span className="block font-semibold">{row.title}{row.gig_reference && <span className="ml-2 text-xs font-normal text-neutral-500">{row.gig_reference}</span>}</span>
+                <span className="block text-sm text-neutral-600">For @{row.poster_username ?? "removed member"}{row.poster_reference ? ` (${row.poster_reference})` : ""} · {stateLabel(row.state)} · version {row.version}</span>
                 <span className="block text-xs text-neutral-500">Prepared by @{row.created_by_username ?? "removed admin"} · waiting since {new Date(row.pending_since).toLocaleDateString()}</span>
               </Link>
             </li>
