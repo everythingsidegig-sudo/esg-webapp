@@ -8371,3 +8371,20 @@ test("ESG-OPS-001 11.2/11.3: migration 0065 resends only verified event notices,
   assert.match(code, /grant execute on function public\.admin_resend_notice\(uuid, uuid, text\)/);
   assert.doesNotMatch(code, /pg_catalog\.(position|substring|overlay|extract|trim)\(/);
 });
+
+test("ESG-OPS-001 11.3: migration 0066 lets a dispute-closure notice be resent only after the closure is committed and only to the two people on the gig", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000066_dispute_closure_resend.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  const types = code.slice(code.indexOf("create or replace function esg_private.resendable_notice_type")).split(/\n\$\$;/)[0];
+  assert.match(types, /'dispute_closed'/);
+  assert.match(types, /'assisted_draft_ready'/, "the earlier kinds stay resendable");
+  assert.doesNotMatch(types, /assisted_draft_reminder/, "still one reminder event only");
+  const check = code.slice(code.indexOf("create or replace function esg_private.notice_event_problem")).split(/\n\$\$;/)[0];
+  assert.match(check, /dispute_settlements/);
+  assert.match(check, /'settled', 'admin_closed'/, "the closure must be committed");
+  assert.match(check, /v_gig\.poster_id/);
+  assert.match(check, /v_gig\.selected_provider_id/);
+  assert.match(check, /assisted_draft_expired/, "the 0065 checks are kept");
+  assert.doesNotMatch(code, /update public\./, "nothing is repeated or changed");
+  assert.doesNotMatch(code, /pg_catalog\.(position|substring|overlay|extract|trim)\(/);
+});
