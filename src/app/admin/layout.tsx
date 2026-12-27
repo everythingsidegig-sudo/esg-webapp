@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import AuthGuard from "@/components/AuthGuard";
 import { createClient } from "@/lib/supabase/client";
+import { setRefusalReporter, refusalArea } from "@/lib/admin-refusals";
 
 const LINKS = [
   { href: "/admin", label: "Home" },
@@ -31,8 +32,23 @@ function AdminFrame({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let alive = true;
-    supabase.rpc("is_esg_admin").then(({ data, error }) => { if (alive) setAllowed(!error && data === true); });
-    return () => { alive = false; };
+    // A refusal rolls back its own log entry, so refusals the pages receive are reported separately and kept. The same
+    // page and reason is reported once a minute at most.
+    const seen = new Map<string, number>();
+    const report = (area: string, code: string, message: string) => {
+      const key = `${area}|${code}|${message}`;
+      const last = seen.get(key) ?? 0;
+      if (Date.now() - last < 60_000) return;
+      seen.set(key, Date.now());
+      void Promise.resolve(supabase.rpc("log_refused_admin_attempt", { p_area: area, p_code: code, p_message: message })).catch(() => {});
+    };
+    const stop = setRefusalReporter(report);
+    supabase.rpc("is_esg_admin").then(({ data, error }) => {
+      if (!alive) return;
+      setAllowed(!error && data === true);
+      if (!error && data === false) report(refusalArea(typeof window === "undefined" ? "/" : window.location.pathname), "42501", "Opened the admin area without admin access");
+    });
+    return () => { alive = false; stop(); };
   }, [supabase]);
 
   if (allowed === null) return <p className="text-neutral-500">Loading…</p>;

@@ -2,13 +2,14 @@
 
 import { useEffect, useState } from "react";
 import AdminPager from "@/components/AdminPager";
+import AdminRefusedAttempts from "@/components/AdminRefusedAttempts";
 import { createClient } from "@/lib/supabase/client";
 import { adminError } from "@/lib/admin";
 
 type Event = { id: number; admin_id: string; admin_username: string; action: string; target_type: string | null; target_id: string | null; target_reference?: string | null; detail: Record<string, unknown>; created_at: string; total_count: number };
 const PAGE = 50;
 const ACTIONS: Record<string, string> = {
-  user_search: "Searched users", user_view: "Opened a user", gig_search: "Searched gigs", gig_view: "Opened a gig", user_gigs_search: "Listed a user's gigs", export: "Exported a CSV",
+  user_search: "Searched users", user_view: "Opened a user", gig_search: "Searched gigs", gig_view: "Opened a gig", user_gigs_search: "Listed a user's gigs", export: "Exported a CSV", refused_attempts_view: "Opened the refused attempts",
 };
 
 // ESG-OPS-001 section 18: what each administrator did, newest first. Read-only; the database refuses any change to it.
@@ -45,6 +46,7 @@ export default function AdminAudit() {
         </ul>
         <AdminPager offset={offset} shown={rows.length} total={rows[0]?.total_count ?? 0} pageSize={PAGE} busy={busy} onPage={(next) => { setBusy(true); setOffset(next); }} />
       </>)}
+      <AdminRefusedAttempts />
     </div>
   );
 }

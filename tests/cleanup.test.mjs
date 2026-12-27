@@ -33,6 +33,7 @@ import * as adminAccessLib from "../src/lib/admin-access.ts";
 import * as adminProfileLib from "../src/lib/admin-profile.ts";
 import * as noticeTemplatesLib from "../src/lib/notice-templates.ts";
 import * as csvLib from "../src/lib/csv.ts";
+import * as refusalsLib from "../src/lib/admin-refusals.ts";
 import * as adminActionsLib from "../src/lib/admin-actions.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
@@ -136,6 +137,7 @@ async function component(path, name, overrides = {}) {
     "@/components/AdminProfileEdit": { default: "admin-profile-edit" },
     "@/components/NoticeTemplateCard": { default: "notice-template-card" },
     "@/components/AdminExportButton": { default: "export-button" },
+    "@/components/AdminRefusedAttempts": { default: "refused-attempts" },
     "@/components/AssistedDraftNotice": { default: "assisted-draft-notice" },
     "@/components/AdminGigControls": { default: "admin-gig-controls" },
     "@/components/OfferedServices": { default: "offered-services" },
@@ -156,6 +158,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/admin-profile": adminProfileLib,
     "@/lib/notice-templates": noticeTemplatesLib,
     "@/lib/csv": csvLib,
+    "@/lib/admin-refusals": refusalsLib,
     "@/lib/admin-actions": adminActionsLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
@@ -8235,6 +8238,71 @@ test("ESG-OPS-001 7.4: migration 0063 records every export for administrators on
   assert.match(body, /p_kind not in \('users', 'gigs', 'user_gigs', 'dashboard_categories', 'dashboard_finance'\)/);
   assert.match(body, /admin_log\('export', 'export', p_kind/);
   assert.doesNotMatch(code, /\b(update|delete from|drop|alter)\b/i);
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
+
+// ===========================================================================
+// Refused attempts
+// ===========================================================================
+test("Refusals: only 'not allowed' and 'refused' errors are reported, the page name holds no identifiers, and a broken reporter never breaks the page", () => {
+  const { noteRefusal, setRefusalReporter, refusalArea } = refusalsLib;
+  const seen = [];
+  const stop = setRefusalReporter((area, code, message) => seen.push([area, code, message]));
+  noteRefusal({ code: "42501", message: "Not authorized" }, "/admin/users/12345678-1234-1234-1234-123456789012");
+  noteRefusal({ code: "P0001", message: "This gig was changed by someone else." }, "/admin/gigs/ABCDEF12-1234-1234-1234-123456789012/");
+  noteRefusal({ code: "22023", message: "Write the reason" }, "/admin/users");
+  noteRefusal({ code: "P0002", message: "Not found" }, "/admin/users");
+  noteRefusal(null, "/admin");
+  assert.deepEqual(JSON.parse(JSON.stringify(seen)), [["/admin/users/:id", "42501", "Not authorized"], ["/admin/gigs/:id/", "P0001", "This gig was changed by someone else."]]);
+  assert.equal(refusalArea("/admin/users?x=<script>"), "/admin/usersxscript");
+  stop();
+  noteRefusal({ code: "42501" }, "/admin");
+  assert.equal(seen.length, 2, "nothing is reported once the frame is gone");
+  setRefusalReporter(() => { throw new Error("boom"); });
+  assert.doesNotThrow(() => noteRefusal({ code: "42501" }, "/admin"));
+  setRefusalReporter(null);
+  // adminError reports the refusal it formats, and still returns the same text
+  
+  const got = [];
+  setRefusalReporter((...args) => got.push(args));
+  assert.match(adminLib.adminError({ code: "42501", message: "Not authorized" }), /don't have access/);
+  assert.equal(got.length, 1);
+  setRefusalReporter(null);
+});
+
+test("Admin frame: a member who opens the admin area is reported once, and an administrator is not", async () => {
+  const calls = [];
+  const member = await component("src/app/admin/layout.tsx", "AdminFrame", { client: adminRpc({ is_esg_admin: { data: false, error: null }, log_refused_admin_attempt: { data: true, error: null } }, calls), globals: { window: { location: { pathname: "/admin/audit" } } } });
+  member.render({ children: "x" }); await flush(); member.render({ children: "x" }); await flush();
+  const logged = calls.filter(([name]) => name === "log_refused_admin_attempt");
+  assert.equal(logged.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(logged[0][1])), { p_area: "/admin/audit", p_code: "42501", p_message: "Opened the admin area without admin access" });
+  const adminCalls = [];
+  const admin = await component("src/app/admin/layout.tsx", "AdminFrame", { client: adminRpc({ is_esg_admin: { data: true, error: null } }, adminCalls), globals: { window: { location: { pathname: "/admin" } } } });
+  admin.render({ children: "x" }); await flush();
+  assert.equal(adminCalls.some(([name]) => name === "log_refused_admin_attempt"), false);
+  const failing = [];
+  const unreachable = await component("src/app/admin/layout.tsx", "AdminFrame", { client: adminRpc({ is_esg_admin: { data: null, error: { code: "500" } } }, failing), globals: { window: { location: { pathname: "/admin" } } } });
+  unreachable.render({ children: "x" }); await flush();
+  assert.equal(failing.some(([name]) => name === "log_refused_admin_attempt"), false, "a network failure is not a refusal");
+});
+
+test("ESG-OPS-001 audit: migration 0064 keeps refusals append-only, writes only about the caller, validates and rate-limits, and only administrators read it", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000064_refused_attempts.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  assert.match(code, /before update or delete on public\.admin_refused_attempts/);
+  assert.match(code, /revoke all on public\.admin_refused_attempts from anon, authenticated/);
+  const log = code.slice(code.indexOf("create function public.log_refused_admin_attempt(")).split(/\n\$\$;/)[0];
+  assert.match(log, /v_me uuid := auth\.uid\(\)/);
+  assert.match(log, /values \(v_me, exists/, "the user id always comes from the login, never from an argument");
+  assert.doesNotMatch(log, /p_user/);
+  assert.match(log, /p_code not in \('42501', 'P0001'\)/);
+  assert.match(log, />= 30 then\s*return false/, "rate limit");
+  assert.match(log, /left\(/, "message is shortened");
+  assert.doesNotMatch(log, /raise exception/, "reporting a refusal can never fail a page");
+  const list = code.slice(code.indexOf("create function public.admin_refused_attempts(")).split(/\n\$\$;/)[0];
+  assert.match(list, /require_admin\(\)/);
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
