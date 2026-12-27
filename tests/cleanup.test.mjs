@@ -8135,6 +8135,7 @@ test("ESG-OPS-001 AT-56: migration 0062 versions templates append-only, validate
   const proc = code.slice(code.indexOf("function esg_private.process_assisted_drafts(")).split(/\n\$\$;/)[0];
   assert.doesNotMatch(proc, /insert into public\.notifications/);
   assert.equal((code.match(/Original wording/g) ?? []).length, 11);
+  assert.doesNotMatch(code, /pg_catalog\.(position|substring|overlay|extract|trim)\(/, "special-syntax functions cannot be schema-qualified");
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });

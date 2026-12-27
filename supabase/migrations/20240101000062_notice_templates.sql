@@ -156,7 +156,7 @@ begin
     end if;
   end loop;
   foreach v_name in array v_template.required loop
-    if pg_catalog.position('{' || v_name || '}' in p_body) = 0 then
+    if pg_catalog.strpos(p_body, '{' || v_name || '}') = 0 then
       raise exception 'The text must keep {%}.', v_name using errcode = '22023';
     end if;
   end loop;
