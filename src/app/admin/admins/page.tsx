@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import AdminReasonAction from "@/components/AdminReasonAction";
+import AdminRemoval from "@/components/AdminRemoval";
 import { createClient } from "@/lib/supabase/client";
 import { adminError } from "@/lib/admin";
 import { requestLabel } from "@/lib/admin-access";
@@ -48,6 +49,7 @@ export default function AdminAdmins() {
         <ul>{data.admins.map((admin) => <li key={admin.id}>@{admin.username} <span className="text-xs text-neutral-400">since {new Date(admin.since).toLocaleDateString()}</span></li>)}</ul>
         {data.admins.length < 2 && <p className="text-xs text-red-700">Only one administrator exists, so no request can be approved. The second administrator has to be added directly in the database.</p>}
       </section>
+      <AdminRemoval admins={data.admins} />
       <section aria-label="Requests" className="space-y-2">
         <h2 className="text-lg font-semibold">Requests</h2>
         {data.requests.length === 0 && <p className="text-sm text-neutral-500">No requests.</p>}
