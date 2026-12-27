@@ -8,7 +8,7 @@ import { PAGE_SIZE, adminError, isUuid } from "@/lib/admin";
 import { AUDIENCES, NOTICE_MAX, READ_STATES, SOURCES, noticePreview, noticeProblem, sourceLabel } from "@/lib/notices";
 
 type Recipient = { user_id: string; username: string; role: string };
-type Row = { id: string; recipient_reference?: string | null; gig_reference?: string | null; recipient_username: string | null; type: string; message: string; gig_id: string | null; announcement_id: string | null; read: boolean; created_at: string; total_count: number };
+type Row = { id: string; recipient_reference?: string | null; gig_reference?: string | null; template_key?: string | null; template_version?: number | null; recipient_username: string | null; type: string; message: string; gig_id: string | null; announcement_id: string | null; read: boolean; created_at: string; total_count: number };
 type Preview = { key: string; noticeId: string; recipients: Recipient[]; targetId: string };
 
 // ESG-OPS-001 section 11: what members were sent, and notices to the people a problem affects.
@@ -149,7 +149,7 @@ function AdminNotifications() {
               <li key={row.id} className="rounded-2xl border border-neutral-200 bg-white p-3 text-sm">
                 <p><strong>@{row.recipient_username ?? "removed member"}</strong>{row.recipient_reference ? ` (${row.recipient_reference})` : ""} · {sourceLabel(row.type)} · {row.read ? "read" : "not read yet"}</p>
                 <p className="text-neutral-700">{row.message}</p>
-                <p className="text-xs text-neutral-400">{new Date(row.created_at).toLocaleString()}{row.gig_reference ? ` · ${row.gig_reference}` : ""}{row.announcement_id ? ` · notice ${row.announcement_id}` : ""}</p>
+                <p className="text-xs text-neutral-400">{new Date(row.created_at).toLocaleString()}{row.gig_reference ? ` · ${row.gig_reference}` : ""}{row.template_key ? ` · template ${row.template_key} v${row.template_version}` : ""}{row.announcement_id ? ` · notice ${row.announcement_id}` : ""}</p>
               </li>
             ))}
           </ul>
