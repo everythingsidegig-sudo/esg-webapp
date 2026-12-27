@@ -8023,3 +8023,46 @@ test("ESG-OPS-001 3.1 / AT-22: migration 0060 protects the last administrator in
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
+
+test("Readable IDs elsewhere: a notice accepts an ESG-GIG number (resolved by the server), and the lists show references", async () => {
+  const calls = [];
+  const client = adminRpc({
+    admin_notifications: { data: [noticeRow({ recipient_reference: "ESG-USR-000007", gig_reference: "ESG-GIG-000042" })], error: null },
+    admin_resolve_reference: { data: GIG_ID, error: null },
+    admin_announcement_audience: { data: [{ user_id: "u-1", username: "Alice", role: "posted the gig" }], error: null },
+    admin_send_announcement: { data: 1, error: null },
+  }, calls);
+  const mocks = { "@/components/AdminPager": { default: "pager" }, "next/navigation": { useSearchParams: () => new URLSearchParams("") } };
+  const app = await component("src/app/admin/notifications/page.tsx", "AdminNotifications", { client, globals: { window: { confirm: () => true } }, mocks });
+  app.render(); await flush();
+  assert.match(textOf(app.render()), /@Alice \(ESG-USR-000007\).*ESG-GIG-000042/);
+  nodes(app.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: "esg-gig-42" } });
+  nodes(app.render(), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "Hello" } });
+  await button(app.render(), "Preview who gets it").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "admin_resolve_reference")[1], { p_kind: "gig", p_text: "esg-gig-42" });
+  assert.equal(calls.find(([name]) => name === "admin_announcement_audience")[1].p_target_id, GIG_ID);
+  await button(app.render(), "Send to 1 person").props.onClick(); await flush();
+  assert.equal(calls.find(([name]) => name === "admin_send_announcement")[1].p_target_id, GIG_ID, "the resolved UUID is what gets sent");
+
+  const none = await component("src/app/admin/notifications/page.tsx", "AdminNotifications", { client: adminRpc({ admin_notifications: { data: [], error: null }, admin_resolve_reference: { data: null, error: null } }), mocks });
+  none.render(); await flush();
+  nodes(none.render(), (node) => node.type === "input")[0].props.onChange({ target: { value: "ESG-GIG-999999" } });
+  nodes(none.render(), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "Hello" } });
+  await button(none.render(), "Preview who gets it").props.onClick(); await flush();
+  assert.match(textOf(none.render()), /Nothing matches that/);
+});
+
+test("ESG-OPS-001 section 4: migration 0061 adds references to the other admin lists and resolves an alias only for administrators", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000061_readable_ids_everywhere.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  for (const name of ["admin_safety_reports", "admin_safety_report", "admin_assisted_drafts", "admin_assisted_draft", "admin_notifications", "admin_audit_events", "admin_resolve_reference"]) {
+    const body = code.slice(code.indexOf(`function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.ok(body.includes("require_admin()"), `${name} checks for an administrator`);
+  }
+  const resolve = code.slice(code.indexOf("function public.admin_resolve_reference(")).split(/\n\$\$;/)[0];
+  assert.ok(resolve.indexOf("require_admin()") < resolve.indexOf("esg_private.resolve_reference("), "alias resolved after the administrator check");
+  assert.match(code, /target_reference text/);
+  assert.match(code, /gig_reference text/);
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});

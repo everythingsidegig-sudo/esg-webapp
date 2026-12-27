@@ -8,8 +8,8 @@ import { PAGE_SIZE, adminError, isUuid } from "@/lib/admin";
 import { AUDIENCES, NOTICE_MAX, READ_STATES, SOURCES, noticePreview, noticeProblem, sourceLabel } from "@/lib/notices";
 
 type Recipient = { user_id: string; username: string; role: string };
-type Row = { id: string; recipient_username: string | null; type: string; message: string; gig_id: string | null; announcement_id: string | null; read: boolean; created_at: string; total_count: number };
-type Preview = { key: string; noticeId: string; recipients: Recipient[] };
+type Row = { id: string; recipient_reference?: string | null; gig_reference?: string | null; recipient_username: string | null; type: string; message: string; gig_id: string | null; announcement_id: string | null; read: boolean; created_at: string; total_count: number };
+type Preview = { key: string; noticeId: string; recipients: Recipient[]; targetId: string };
 
 // ESG-OPS-001 section 11: what members were sent, and notices to the people a problem affects.
 function AdminNotifications() {
@@ -48,16 +48,25 @@ function AdminNotifications() {
   async function showPreview() {
     if (pending.current) return;
     setSent(null); setFormError(null);
-    if (!isUuid(targetId.trim())) { setFormError(`Paste the ${target.idLabel} (from the page that shows it).`); return; }
+    const typed = targetId.trim();
+    if (!typed) { setFormError(`Paste the ${target.idLabel} (from the page that shows it).`); return; }
     const problem = noticeProblem(message);
     if (problem) { setFormError(problem); return; }
     pending.current = true; setBusy(true);
-    const { data, error } = await supabase.rpc("admin_announcement_audience", { p_audience_type: audience, p_target_id: targetId.trim() });
+    // A UUID is used as typed; an ESG-USR / ESG-GIG number is turned into the UUID by the server first.
+    let resolved = typed;
+    if (!isUuid(typed)) {
+      const { data: found, error: lookupError } = await supabase.rpc("admin_resolve_reference", { p_kind: audience === "gig" ? "gig" : "user", p_text: typed });
+      if (lookupError) { pending.current = false; setBusy(false); setFormError(adminError(lookupError)); return; }
+      if (!found) { pending.current = false; setBusy(false); setFormError(`Nothing matches that. Paste the ${target.idLabel} (from the page that shows it).`); return; }
+      resolved = found as string;
+    }
+    const { data, error } = await supabase.rpc("admin_announcement_audience", { p_audience_type: audience, p_target_id: resolved });
     pending.current = false; setBusy(false);
     if (error) { setFormError(adminError(error)); return; }
     const recipients = (data as Recipient[] | null) ?? [];
     if (recipients.length === 0) { setPreview(null); setFormError("No one would receive this notice. Check the ID."); return; }
-    setPreview({ key: previewKey, noticeId: crypto.randomUUID(), recipients });
+    setPreview({ key: previewKey, noticeId: crypto.randomUUID(), recipients, targetId: resolved });
   }
 
   async function send() {
@@ -68,7 +77,7 @@ function AdminNotifications() {
     pending.current = true; setBusy(true); setFormError(null);
     // The same notice id is used for a retry, so a second tap or a dropped connection never sends it twice.
     const { data, error } = await supabase.rpc("admin_send_announcement", {
-      p_id: preview.noticeId, p_audience_type: audience, p_target_id: targetId.trim(), p_message: message.trim(), p_expected_count: preview.recipients.length });
+      p_id: preview.noticeId, p_audience_type: audience, p_target_id: preview.targetId, p_message: message.trim(), p_expected_count: preview.recipients.length });
     pending.current = false; setBusy(false);
     if (error) { setFormError(adminError(error)); return; }
     setSent(`Sent to ${data as number} ${data === 1 ? "person" : "people"}.`);
@@ -138,9 +147,9 @@ function AdminNotifications() {
           <ul className="space-y-2">
             {rows.map((row) => (
               <li key={row.id} className="rounded-2xl border border-neutral-200 bg-white p-3 text-sm">
-                <p><strong>@{row.recipient_username ?? "removed member"}</strong> · {sourceLabel(row.type)} · {row.read ? "read" : "not read yet"}</p>
+                <p><strong>@{row.recipient_username ?? "removed member"}</strong>{row.recipient_reference ? ` (${row.recipient_reference})` : ""} · {sourceLabel(row.type)} · {row.read ? "read" : "not read yet"}</p>
                 <p className="text-neutral-700">{row.message}</p>
-                <p className="text-xs text-neutral-400">{new Date(row.created_at).toLocaleString()}{row.announcement_id ? ` · notice ${row.announcement_id}` : ""}</p>
+                <p className="text-xs text-neutral-400">{new Date(row.created_at).toLocaleString()}{row.gig_reference ? ` · ${row.gig_reference}` : ""}{row.announcement_id ? ` · notice ${row.announcement_id}` : ""}</p>
               </li>
             ))}
           </ul>

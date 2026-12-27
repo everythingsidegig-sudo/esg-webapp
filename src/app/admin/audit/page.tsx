@@ -5,7 +5,7 @@ import AdminPager from "@/components/AdminPager";
 import { createClient } from "@/lib/supabase/client";
 import { adminError } from "@/lib/admin";
 
-type Event = { id: number; admin_id: string; admin_username: string; action: string; target_type: string | null; target_id: string | null; detail: Record<string, unknown>; created_at: string; total_count: number };
+type Event = { id: number; admin_id: string; admin_username: string; action: string; target_type: string | null; target_id: string | null; target_reference?: string | null; detail: Record<string, unknown>; created_at: string; total_count: number };
 const PAGE = 50;
 const ACTIONS: Record<string, string> = {
   user_search: "Searched users", user_view: "Opened a user", gig_search: "Searched gigs", gig_view: "Opened a gig", user_gigs_search: "Listed a user's gigs",
@@ -37,7 +37,7 @@ export default function AdminAudit() {
         <ul className="space-y-1.5">
           {rows.map((event) => (
             <li key={event.id} className="rounded-xl border border-neutral-200 bg-white p-3 text-sm">
-              <p><strong>@{event.admin_username}</strong> {ACTIONS[event.action] ?? event.action}{event.target_id ? ` · ${event.target_type} ${event.target_id}` : ""}</p>
+              <p><strong>@{event.admin_username}</strong> {ACTIONS[event.action] ?? event.action}{event.target_id ? ` · ${event.target_type} ${event.target_reference ?? event.target_id}` : ""}</p>
               {Object.keys(event.detail ?? {}).length > 0 && <p className="break-words text-xs text-neutral-500">{JSON.stringify(event.detail)}</p>}
               <p className="text-xs text-neutral-400">{new Date(event.created_at).toLocaleString()}</p>
             </li>

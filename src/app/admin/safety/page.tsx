@@ -9,7 +9,7 @@ import { PRIORITIES, REPORT_STATUSES, TARGET_LABEL, outcomeLabel, priorityLabel,
 
 type Row = {
   id: string; target_type: string; reason: string; priority: string; status: string; outcome: string | null; created_at: string; updated_at: string;
-  reporter_username: string | null; target_label: string; total_count: number; open_count: number;
+  reporter_username: string | null; target_label: string; target_reference?: string | null; total_count: number; open_count: number;
 };
 const TONE: Record<string, string> = { urgent: "bg-red-100 text-red-800", high: "bg-orange-100 text-orange-800", normal: "bg-neutral-100 text-neutral-700", low: "bg-neutral-50 text-neutral-500" };
 
@@ -67,7 +67,7 @@ export default function AdminSafety() {
             <li key={row.id}>
               <Link href={`/admin/safety/${row.id}`} className="block rounded-2xl border border-neutral-200 bg-white p-3 shadow-sm hover:border-brand-300">
                 <span className="flex items-start justify-between gap-2">
-                  <span className="font-semibold">{TARGET_LABEL[row.target_type] ?? row.target_type}: {row.target_label}</span>
+                  <span className="font-semibold">{TARGET_LABEL[row.target_type] ?? row.target_type}: {row.target_label}{row.target_reference && <span className="ml-2 text-xs font-normal text-neutral-500">{row.target_reference}</span>}</span>
                   <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${TONE[row.priority] ?? TONE.normal}`}>{priorityLabel(row.priority)}</span>
                 </span>
                 <span className="block text-sm text-neutral-600">{reasonLabel(row.reason)}</span>
