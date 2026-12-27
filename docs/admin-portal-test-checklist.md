@@ -94,6 +94,15 @@ Where things are (admin menu): Home, Dashboard, Users, Gigs, Assisted, Safety, N
 - [ ] Resend the same notice more than 3 times: refused after the third.
 - [ ] The day-7 reminder notice has **no** resend button.
 
+### 6b. Email delivery (needs the email provider set up)
+- [ ] Vercel has `RESEND_API_KEY` (and `ESG_EMAIL_FROM` for your own sender address). Optional: `CRON_SECRET` if a scheduler will call the sender.
+- [ ] Without `RESEND_API_KEY`, "Send waiting emails now" says email sending is not set up and sends nothing.
+- [ ] Restrict M1's posting. On Notices, the notice shows "Email waiting to be sent". Tap **Send waiting emails now**: M1 gets an email with the same text, and the notice shows "Email accepted by the email provider (not proof it arrived)".
+- [ ] A member with no email address shows "Email not sent".
+- [ ] To see a failure, temporarily set a wrong `RESEND_API_KEY`, send, and the notice shows "Email failed" with a short reason. Fix the key, tap **Retry the email** with a reason, then **Send waiting emails now**.
+- [ ] Retrying an email whose event is no longer true (for example the restriction was lifted) is refused.
+- [ ] A scheduler (optional) can call `GET /api/notifications/send-emails` with `Authorization: Bearer <CRON_SECRET>`; anyone else gets 401.
+
 ## 7. Marketplace settings and catalog (spec 10, 13)
 
 - [ ] Settings: switch one approved service off with a reason and effective date. In Post a Gig (as M1) that category is hidden; existing gigs in it stay visible to admins.
@@ -128,7 +137,8 @@ Where things are (admin menu): Home, Dashboard, Users, Gigs, Assisted, Safety, N
 ## Known limits (not failures)
 
 - Refused attempts are reported by the pages; a direct API call that never loads a page is not recorded there (Supabase API logs show those).
-- Notice resend covers in-app notices only. Email sends are not recorded, so no email status is shown.
+- "Accepted by the email provider" is not proof the member received or read the email. Emails are sent when someone taps **Send waiting emails now** or a scheduler calls the sender; nothing sends them automatically until you set up a schedule (Vercel Cron on a plan that allows frequent runs, or any scheduler that can send the bearer token).
+- Emails before this change were not recorded and are not shown.
 - Dispute-closure notices have no in-app notice to resend yet.
 - Nearby new-gig alerts are not monitored in the portal.
 - Reminder (day 7) and expiry (day 30) timing is exact only if `pg_cron` is enabled in Supabase; otherwise it runs when the app next triggers it.
