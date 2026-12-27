@@ -16,6 +16,7 @@ const LINKS = [
   { href: "/admin/notifications", label: "Notices" },
   { href: "/admin/disputes", label: "Disputes" },
   { href: "/admin/catalog-exceptions", label: "Catalog" },
+  { href: "/admin/templates", label: "Templates" },
   { href: "/admin/admins", label: "Admins" },
   { href: "/admin/settings", label: "Settings" },
   { href: "/admin/audit", label: "Audit log" },

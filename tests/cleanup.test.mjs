@@ -31,6 +31,7 @@ import * as noticesLib from "../src/lib/notices.ts";
 import * as assistedLib from "../src/lib/assisted.ts";
 import * as adminAccessLib from "../src/lib/admin-access.ts";
 import * as adminProfileLib from "../src/lib/admin-profile.ts";
+import * as noticeTemplatesLib from "../src/lib/notice-templates.ts";
 import * as adminActionsLib from "../src/lib/admin-actions.ts";
 import { safeNext } from "../src/lib/journey.ts";
 
@@ -132,6 +133,7 @@ async function component(path, name, overrides = {}) {
     "@/components/ReportButton": { default: "report-button" },
     "@/components/AdminUserControls": { default: "admin-user-controls" },
     "@/components/AdminProfileEdit": { default: "admin-profile-edit" },
+    "@/components/NoticeTemplateCard": { default: "notice-template-card" },
     "@/components/AssistedDraftNotice": { default: "assisted-draft-notice" },
     "@/components/AdminGigControls": { default: "admin-gig-controls" },
     "@/components/OfferedServices": { default: "offered-services" },
@@ -150,6 +152,7 @@ async function component(path, name, overrides = {}) {
     "@/lib/assisted": assistedLib,
     "@/lib/admin-access": adminAccessLib,
     "@/lib/admin-profile": adminProfileLib,
+    "@/lib/notice-templates": noticeTemplatesLib,
     "@/lib/admin-actions": adminActionsLib,
     "@/components/AdminPager": { default: "admin-pager" },
     "@/components/PaymentMethodsField": { default: "payment-methods-field" },
@@ -8063,6 +8066,76 @@ test("ESG-OPS-001 section 4: migration 0061 adds references to the other admin l
   assert.ok(resolve.indexOf("require_admin()") < resolve.indexOf("esg_private.resolve_reference("), "alias resolved after the administrator check");
   assert.match(code, /target_reference text/);
   assert.match(code, /gig_reference text/);
+  assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
+  assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
+});
+
+const tpl = (fields = {}) => ({ key: "gig_hidden", label: "Gig hidden from browse", prefix: "Notice from ESG: ", allowed: ["title", "reason"], required: ["title", "reason"], sample: { title: "Sofa move", reason: "Unsafe place" }, version: 2,
+  body: 'Notice from ESG: Your gig "{title}" was removed. Reason: {reason}',
+  history: [{ version: 2, body: 'Notice from ESG: Your gig "{title}" was removed. Reason: {reason}', reason: "Shorter", rollback_of: null, effective_at: "2026-12-20T10:00:00Z", admin: "Owner" },
+    { version: 1, body: 'Notice from ESG: Your gig "{title}" was removed from browse and search. Reason: {reason}', reason: "Original wording", rollback_of: null, effective_at: "2026-12-01T10:00:00Z", admin: null }], ...fields });
+
+test("Notice templates: the wording is checked like the database does, the preview is filled in, a save needs a reason and carries the version the screen saw", async () => {
+  const lib = noticeTemplatesLib;
+  assert.equal(lib.renderNotice("Notice from ESG: {title} - {reason}", { reason: "{title}", title: "Sofa" }), "Notice from ESG: Sofa - {title}", "typed text is never read as a placeholder");
+  const t = tpl();
+  assert.equal(lib.templateProblem(t, 'Notice from ESG: "{title}" removed. Reason: {reason}'), null);
+  assert.match(lib.templateProblem(t, 'Your gig "{title}" removed. {reason}'), /must start with/);
+  assert.match(lib.templateProblem(t, "Notice from ESG: {title} removed {secret} {reason}"), /\{secret\} cannot be used/);
+  assert.match(lib.templateProblem(t, "Notice from ESG: {title} removed"), /must keep \{reason\}/);
+  assert.match(lib.templateProblem(t, `Notice from ESG: ${"x".repeat(600)} {title} {reason}`), /between 10 and 500/);
+
+  const calls = [];
+  const mocks = { "@/components/AdminReasonAction": { default: "reason-action" } };
+  const app = await component("src/components/NoticeTemplateCard.tsx", "NoticeTemplateCard", { client: adminRpc({ admin_save_notice_template: { data: 3, error: null }, admin_rollback_notice_template: { data: 3, error: null } }, calls), mocks, globals: { window: { confirm: () => true } } });
+  const props = { template: t, onChanged: () => { calls.push(["changed"]); } };
+  app.render(props); await flush();
+  assert.match(textOf(app.render(props)), /Preview with an exampleNotice from ESG: Your gig "Sofa move" was removed\. Reason: Unsafe place/);
+  assert.equal(button(app.render(props), "Save new version"), undefined, "nothing to save until the text changes");
+  const [bodyBox] = nodes(app.render(props), (node) => node.type === "textarea");
+  bodyBox.props.onChange({ target: { value: "Notice from ESG: {title} removed" } });
+  assert.match(textOf(app.render(props)), /must keep \{reason\}/);
+  await button(app.render(props), "Save new version").props.onClick();
+  assert.equal(calls.some(([name]) => name === "admin_save_notice_template"), false);
+  bodyBox.props.onChange({ target: { value: 'Notice from ESG: "{title}" is hidden. Reason: {reason}' } });
+  await button(app.render(props), "Save new version").props.onClick();
+  assert.match(textOf(app.render(props)), /Write the reason/);
+  nodes(app.render(props), (node) => node.type === "textarea")[1].props.onChange({ target: { value: "Clearer wording" } });
+  await button(app.render(props), "Save new version").props.onClick(); await flush();
+  assert.deepEqual(calls.find(([name]) => name === "admin_save_notice_template")[1], { p_key: "gig_hidden", p_body: 'Notice from ESG: "{title}" is hidden. Reason: {reason}', p_expected_version: 2, p_reason: "Clearer wording" });
+  const rollbacks = nodes(app.render(props), (node) => node.type === "reason-action");
+  assert.deepEqual(rollbacks.map((node) => node.props.label), ["Roll back to version 1"], "the current version cannot be rolled back to");
+  assert.equal(await rollbacks[0].props.run("Old wording was clearer"), null);
+  assert.deepEqual(calls.find(([name]) => name === "admin_rollback_notice_template")[1], { p_key: "gig_hidden", p_to_version: 1, p_expected_version: 2, p_reason: "Old wording was clearer" });
+});
+
+test("ESG-OPS-001 AT-56: migration 0062 versions templates append-only, validates placeholders, and the sending functions use the templates", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20240101000062_notice_templates.sql", import.meta.url), "utf8");
+  const code = sql.replace(/--.*$/gm, "");
+  assert.match(code, /before update or delete on public\.notice_template_versions/);
+  for (const name of ["admin_notice_templates", "admin_save_notice_template", "admin_rollback_notice_template"]) {
+    const body = code.slice(code.indexOf(`function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.ok(body.includes("require_admin()"), name);
+  }
+  const save = code.slice(code.indexOf("function public.admin_save_notice_template(")).split(/\n\$\$;/)[0];
+  assert.match(save, /changed by someone else/);
+  assert.match(save, /check_notice_body\(p_key, v_body\)/);
+  assert.match(save, /for update;/);
+  const check = code.slice(code.indexOf("function esg_private.check_notice_body(")).split(/\n\$\$;/)[0];
+  assert.match(check, /cannot be used here/);
+  assert.match(check, /must keep/);
+  assert.match(code, /order by \(k = 'reason'\), k/, "reason is filled in last");
+  const notify = code.slice(code.indexOf("function esg_private.notify_template(")).split(/\n\$\$;/)[0];
+  assert.match(notify, /exception when others then\s*raise warning/, "a notice failure never undoes the business action");
+  for (const name of ["admin_set_posting_restriction", "admin_set_suspension", "admin_set_gig_hidden", "admin_edit_profile_field", "admin_cancel_gig", "admin_publish_assisted_draft"]) {
+    const body = code.slice(code.indexOf(`function public.${name}(`)).split(/\n\$\$;/)[0];
+    assert.match(body, /esg_private\.notify_template\(/, name);
+    assert.doesNotMatch(body, /insert into public\.notifications/, `${name} no longer writes the wording itself`);
+  }
+  const proc = code.slice(code.indexOf("function esg_private.process_assisted_drafts(")).split(/\n\$\$;/)[0];
+  assert.doesNotMatch(proc, /insert into public\.notifications/);
+  assert.equal((code.match(/Original wording/g) ?? []).length, 11);
+  assert.doesNotMatch(code, /pg_catalog\.(position|substring|overlay|extract|trim)\(/, "special-syntax functions cannot be schema-qualified");
   assert.doesNotMatch(code, /grant execute[^;]*\bto\s+(anon|public)\b/i);
   assert.equal((code.match(/^begin;/gm) ?? []).length, 1);
 });
