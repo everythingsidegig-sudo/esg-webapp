@@ -8,6 +8,8 @@ import AdminProfileEdit from "@/components/AdminProfileEdit";
 import StatusBadge from "@/components/StatusBadge";
 import { createClient } from "@/lib/supabase/client";
 import { formatMoney } from "@/lib/money";
+import AdminExportButton from "@/components/AdminExportButton";
+import { collectPages } from "@/lib/csv";
 import { adminError, isUuid, roleLines, type AdminUserRow, type UserGigRow } from "@/lib/admin";
 
 type Detail = {
@@ -131,6 +133,20 @@ function AdminUser({ id }: { id: string }) {
                 </li>
               ))}
             </ul>
+            <AdminExportButton kind="user_gigs" label="Export these gigs (CSV)" fileBase="esg-user-gigs" filters={{ user: detail.user_reference ?? detail.id, other: other?.id ?? null }}
+              collect={async () => {
+                const result = await collectPages<UserGigRow>(async (at) => {
+                  const { data, error: failure } = await supabase.rpc("admin_user_gigs", { p_user_id: id, p_other_user_id: other?.id ?? null, p_limit: 200, p_offset: at });
+                  const page = (data as UserGigRow[] | null) ?? [];
+                  return { rows: page, total: page[0]?.total_count ?? 0, error: failure ? adminError(failure) : null };
+                }, 200);
+                return {
+                  error: result.error, truncated: result.truncated,
+                  meta: [["Report", "Gigs of a user"], ["User", `@${detail.username} (${detail.user_reference ?? detail.id})`], ["Second user", other ? `@${other.username}` : "none"], ["Dates", "UTC"], ["Matching gigs", result.total]] as [string, string | number][],
+                  headers: ["Gig UUID", "Title", "Category", "Status", "Amount", "Posted (UTC)", "Why it matched", "Claim IDs", "Dispute ID"],
+                  rows: result.rows.map((gig) => [gig.id, gig.title, gig.service_type, gig.status, gig.amount, gig.created_at, roleLines(gig.roles).join("; "), gig.claim_ids.join(" "), gig.dispute_id]),
+                };
+              }} />
             <AdminPager offset={gigOffset} shown={gigs.length} total={gigs[0]?.total_count ?? 0} pageSize={GIG_PAGE} busy={busy} onPage={(next) => void loadGigs(other?.id ?? null, next)} />
           </>)}
       </section>

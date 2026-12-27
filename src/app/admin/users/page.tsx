@@ -3,6 +3,8 @@
 import { useRef, useState } from "react";
 import Link from "next/link";
 import AdminPager from "@/components/AdminPager";
+import AdminExportButton from "@/components/AdminExportButton";
+import { collectPages } from "@/lib/csv";
 import { createClient } from "@/lib/supabase/client";
 import { PAGE_SIZE, adminError, type AdminUserRow } from "@/lib/admin";
 
@@ -28,6 +30,20 @@ export default function AdminUsers() {
   }
 
   const total = rows?.[0]?.total_count ?? 0;
+  // The export reads the same search, with the filters of the results on screen, 100 at a time.
+  async function collectUsers() {
+    const result = await collectPages<AdminUserRow>(async (at) => {
+      const { data, error: failure } = await supabase.rpc("admin_search_users", { p_query: searched, p_limit: 100, p_offset: at });
+      const page = (data as AdminUserRow[] | null) ?? [];
+      return { rows: page, total: page[0]?.total_count ?? 0, error: failure ? adminError(failure) : null };
+    }, 100);
+    return {
+      error: result.error, truncated: result.truncated,
+      meta: [["Report", "Users"], ["Search", searched], ["Dates", "UTC"], ["Matching users", result.total]] as [string, string | number][],
+      headers: ["ESG User ID", "User UUID", "Username", "Registered (UTC)", "Setup finished", "Gigs posted", "Gigs helped"],
+      rows: result.rows.map((row) => [row.user_reference ?? "", row.id, row.username, row.created_at, row.onboarding_completed_at ? "yes" : "no", row.gigs_posted, row.gigs_helped]),
+    };
+  }
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-extrabold">Users</h1>
@@ -53,6 +69,7 @@ export default function AdminUsers() {
                 </li>
               ))}
             </ul>
+            <AdminExportButton kind="users" label="Export these results (CSV)" fileBase="esg-users" filters={{ query: searched }} collect={collectUsers} />
             <AdminPager offset={offset} shown={rows.length} total={total} pageSize={PAGE_SIZE} busy={busy} onPage={(next) => void run(searched, next)} />
           </>
       )}

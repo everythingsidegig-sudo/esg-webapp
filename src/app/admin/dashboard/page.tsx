@@ -2,12 +2,21 @@
 
 import { useEffect, useState } from "react";
 import CategoryBars from "@/components/CategoryBars";
+import AdminExportButton from "@/components/AdminExportButton";
 import { createClient } from "@/lib/supabase/client";
 import { adminError } from "@/lib/admin";
 import {
   MARKETS, MARKET_LABEL, METRICS, METRIC_BASIS, PERIODS, average, barWidth, completionRate, formatDuration, moneyText, percent, periodSummary, visibleCategories,
   type CategoryAnalytics, type CategorySort, type Dashboard,
 } from "@/lib/admin-analytics";
+
+const basisFrom = (basis: Dashboard["basis"]) => basis.from;
+const basisTo = (basis: Dashboard["basis"]) => basis.to;
+// The facts every export carries (spec 19): what it is, the date range and basis, market and time zone.
+const basisMeta = (basis: Dashboard["basis"], report: string): [string, string][] => [
+  ["Report", report], ["Date range (inclusive)", `${basis.from} to ${basis.to}`], ["Date basis", "Gig posting date (a posting cohort)"],
+  ["Market", MARKET_LABEL[basis.market] ?? basis.market], ["Time zone", basis.timezone], ["Dashboard as of", basis.as_of],
+];
 
 const STATUS_LABEL: Record<string, string> = {
   saved_non_public: "Saved privately", active: "Active", in_progress: "In progress", awaiting_payment: "Awaiting payment", completed: "Completed",
@@ -177,6 +186,12 @@ export default function AdminDashboard() {
                 </table>
               </div>
             )}
+            <AdminExportButton kind="dashboard_finance" label="Export gig value (CSV)" fileBase="esg-gig-value" filters={{ period, market, from: basisFrom(data.basis), to: basisTo(data.basis) }}
+              collect={async () => ({
+                meta: basisMeta(data.basis, "Gig value by market and currency (not ESG revenue; payments are member-reported)"),
+                headers: ["Market", "Currency", "Gigs posted", "Posted value", "Gigs with agreed value", "Agreed value", "Payment reports", "Reported paid", "Received reports", "Reported received"],
+                rows: data.finance.map((row) => [MARKET_LABEL[row.market] ?? row.market, row.currency, row.posted, row.posted_total, row.agreed, row.agreed_total, row.paid_reports, row.paid_total, row.received_reports, row.received_total]),
+              })} />
           </section>
         </>
       )}
@@ -199,6 +214,12 @@ export default function AdminDashboard() {
             <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={showZero} onChange={(event) => setShowZero(event.target.checked)} /> Show categories with none</label>
           </div>
           <CategoryBars rows={visibleCategories(categories.categories, showZero, sort)} unclassified={categories.unclassified} total={categories.total} />
+          <AdminExportButton kind="dashboard_categories" label="Export categories (CSV)" fileBase="esg-categories" filters={{ period, market, metric, from: basisFrom(categories.basis), to: basisTo(categories.basis) }}
+            collect={async () => ({
+              meta: [...basisMeta(categories.basis, `Gigs by category: ${metric}`), ["Counting rule", `${METRIC_BASIS} Each gig counts once, under its main category.`]],
+              headers: ["Category ID", "Category", "Gigs"],
+              rows: [...categories.categories.map((row) => [row.id, row.name, row.count]), ["", "Unclassified", categories.unclassified], ["", "Total", categories.total]],
+            })} />
         </section>
       )}
     </div>
